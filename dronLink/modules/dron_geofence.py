@@ -7,7 +7,7 @@ def _buildScenario (self, fencePoints):
     scenario = []
     # el primer item de la lista debe ser el primer punto del fence de inclusión
     item = fencePoints[0]
-    if item.command == 5001:
+    if item.command == mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION:
         # es un poligono de inclusión
         fence = {
             'type': 'polygon',
@@ -34,7 +34,7 @@ def _buildScenario (self, fencePoints):
         }
         idx = 1
     scenario.append (fence)
-    if len (fencePoints) == num:
+    if len (fencePoints) == idx:
         # ya no hay fences de exclusión en el escenario
         return scenario
     else:
@@ -42,7 +42,7 @@ def _buildScenario (self, fencePoints):
         done = False
         while not done:
             item = fencePoints[idx]
-            if item.command == 5002:
+            if item.command == mavutil.mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_EXCLUSION:
                 # es un poligono de exclusión
                 fence = {
                     'type': 'polygon',
@@ -78,48 +78,18 @@ def _buildScenario (self, fencePoints):
 
 
 def _getScenario(self, callback=None):
-    #pido el número de puntos del geofence
     if self.verbose:
         logging.info("Inicio la letura del escenario existente")
-    self.vehicle.mav.param_request_read_send(
-        self.vehicle.target_system,self.vehicle.target_component,
-        'FENCE_TOTAL'.encode(encoding="utf-8"),
-        -1
-    )
-    message = self.message_handler.wait_for_message('PARAM_VALUE')
-    if message is None:
+    fencePoints = self._bajaItems(mavutil.mavlink.MAV_MISSION_TYPE_FENCE)
+    if not fencePoints:
+        # no hay fence (o el autopiloto no contesta)
+        scenario = None
         if self.verbose:
             logging.info("No hay ningún escenario")
-        if callback:
-            callback(None)
-        else:
-            return None
     else:
-        message = message.to_dict()
-    total = int(message["param_value"])
-    if self.verbose:
-        logging.info("Hay un escenario con %s waypoints", str(total))
-    if total == 0:
-        # no hay fence
-        return None
-    else:
-        fencePoints = []
-        idx = 0
-        # FENCE_TOTAL es dos más del número de puntos del escenario
-        while idx < total -2:
-            # solicito el punto siguiente
-            self.vehicle.mav.mission_request_int_send(self.vehicle.target_system, self.vehicle.target_component, idx,
-                                                mavutil.mavlink.MAV_MISSION_TYPE_FENCE)
-            msg = self.message_handler.wait_for_message('MISSION_ITEM_INT')
-            if self.verbose:
-                logging.info("Recibo el waypoint %s", str(idx))
-            fencePoints.append (msg)
-            idx = idx + 1
-
-
-    scenario = self._buildScenario (fencePoints)
-    if self.verbose:
-        logging.info("Escenario preparado")
+        scenario = self._buildScenario (fencePoints)
+        if self.verbose:
+            logging.info("Escenario preparado, con %s waypoints", str(len(fencePoints)))
 
     if callback != None:
         if self.id == None:
@@ -132,11 +102,34 @@ def _getScenario(self, callback=None):
 
 def getScenario(self, blocking=True, callback=None):
     if blocking:
-        print ('lo pido')
         return self._getScenario()
     else:
         getScenarioThread= threading.Thread(target=self._getScenario, args=[callback])
         getScenarioThread.start()
+
+def _vigilaBrench(self, brench):
+    # Pide que se ejecute la función brench cuando se viole alguno de los fences.
+    # El autopiloto envía FENCE_STATUS continuamente, haya violación o no. Por eso hay que mirar el contenido
+    if self._brenchHandler:
+        # dejo de avisar a la función que se indicó para el escenario anterior
+        self.message_handler.unregister_handler('FENCE_STATUS', self._brenchHandler)
+        self._brenchHandler = None
+    if not brench:
+        return
+
+    violado = False
+
+    def handler(msg):
+        nonlocal violado
+        if msg.breach_status and not violado:
+            # aviso una vez por violación y en otro thread, para que la función
+            # pueda dar órdenes al dron (por ejemplo, un RTL) sin bloquear la recepción de mensajes
+            threading.Thread(target=brench, args=[msg]).start()
+        violado = bool(msg.breach_status)
+
+    self._brenchHandler = handler
+    self.message_handler.register_handler('FENCE_STATUS', handler)
+
 
 def _setScenario(self, scenario, brench = None, callback=None, params = None):
     '''
@@ -191,6 +184,13 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
     los fences del escenario
 
     '''
+    # compruebo que el escenario es correcto antes de enviar nada
+    if len(scenario) == 0:
+        raise ValueError("El escenario debe tener al menos el fence de inclusión")
+    for fence in scenario:
+        if fence['type'] == 'polygon' and len(fence['waypoints']) < 3:
+            raise ValueError("Los fences de tipo 'polygon' deben tener al menos 3 waypoints")
+
     wploader = [] # aqui prepararemos lo comandos correspondientes a cada item del escenario
     seq = 0
     # el fence de inclusión es el primero de la lista
@@ -214,8 +214,8 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
                 0.0,  # param2,
                 0.0,  # param3
                 0.0,  # param4
-                int(wp['lat'] * 1e7),  # x (latitude)
-                int(wp['lon'] * 1e7),  # y (longitude)
+                round(wp['lat'] * 1e7),  # x (latitude)
+                round(wp['lon'] * 1e7),  # y (longitude)
                 0,  # z (altitude)
                 mavutil.mavlink.MAV_MISSION_TYPE_FENCE,
             ))
@@ -229,15 +229,15 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
             self.vehicle.target_component,
             0,  # seq
             mavutil.mavlink.MAV_FRAME_GLOBAL,  # frame
-            mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_EXCLUSION,  # command
+            mavutil.mavlink.MAV_CMD_NAV_FENCE_CIRCLE_INCLUSION,  # command
             0,  # current
             0,  # autocontinue
             inclusionFence ['radius'],  # radio del circulo,
             0.0,  # param2,
             0.0,  # param3
             0.0,  # param4
-            int( inclusionFence ['lat'] * 1e7),  # centro del círculo (lat)
-            int( inclusionFence ['lon'] * 1e7),  # centro del círculo (lon)
+            round( inclusionFence ['lat'] * 1e7),  # centro del círculo (lat)
+            round( inclusionFence ['lon'] * 1e7),  # centro del círculo (lon)
             0,  # z (altitude)
             mavutil.mavlink.MAV_MISSION_TYPE_FENCE,
         ))
@@ -261,8 +261,8 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
                         0.0,  # param2,
                         0.0,  # param3
                         0.0,  # param4
-                        int(wp['lat'] * 1e7),  # x (latitude)
-                        int(wp['lon'] * 1e7),  # y (longitude)
+                        round(wp['lat'] * 1e7),  # x (latitude)
+                        round(wp['lon'] * 1e7),  # y (longitude)
                         0,  # z (altitude)
                         mavutil.mavlink.MAV_MISSION_TYPE_FENCE,
                     ))
@@ -281,8 +281,8 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
                     0.0,  # param2,
                     0.0,  # param3
                     0.0,  # param4
-                    int(obstacle['lat'] * 1e7),
-                    int(obstacle['lon'] * 1e7),
+                    round(obstacle['lat'] * 1e7),
+                    round(obstacle['lon'] * 1e7),
                     0,  # z (altitude)
                     mavutil.mavlink.MAV_MISSION_TYPE_FENCE,
                 ))
@@ -290,34 +290,13 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
 
     if self.verbose:
         logging.info("Envío el número de waypoints: %s", str( len (wploader)))
-    # indicamos el número total de comandos que tenemos que enviar para crear el escenario
-    self.vehicle.mav.mission_count_send(
-        self.vehicle.target_system,
-        self.vehicle.target_component,
-        len (wploader),
-        mission_type=mavutil.mavlink.MAV_MISSION_TYPE_FENCE
-    )
-    ack_msg = self.message_handler.wait_for_message('COMMAND_ACK', timeout=3)
-    # ahora enviamos los comandos
-    while True:
-        # esperamos a que nos pida el siguiente
-        msg = self.message_handler.wait_for_message('MISSION_REQUEST',  timeout=3)
-        if msg:
-            if self.verbose:
-                logging.info("Envío el waypoint: %s", str( msg.seq))
-            self.vehicle.mav.send(wploader[msg.seq])
-            if msg.seq == len(wploader) - 1:
-                # ya los hemos enviado todos
-                break
+    if not self._subeItems(wploader, mavutil.mavlink.MAV_MISSION_TYPE_FENCE):
+        return False
     if self.verbose:
         logging.info("Enviados todos los waypoints")
-    msg = self.message_handler.wait_for_message('MISSION_ACK', timeout=3)
     # si tenemos que avisar en caso de violación de alguno de los fences, pedimos mensajes para averiguar
     # y pedimos que ejecuten el callback del usuario si eso ocurre
-    if brench:
-        if self.verbose:
-            logging.info("Registro el tratamiento de violación de fence")
-        self.message_handler.register_handler('FENCE_STATUS',brench)
+    self._vigilaBrench(brench)
 
     if callback != None:
         if self.id == None:
@@ -330,10 +309,11 @@ def _setScenario(self, scenario, brench = None, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 def setScenario (self,scenario, blocking=True,  brench = None, callback=None, params = None):
     if blocking:
-        return self._setScenario(scenario)
+        return self._setScenario(scenario, brench)
     else:
         scenarioThread = threading.Thread(target=self._setScenario, args=[scenario,brench, callback, params])
         scenarioThread.start()

@@ -3,28 +3,22 @@ import threading
 import time
 from pymavlink import mavutil
 
-def _checkOnHearth (self, msg):
-    return msg.relative_alt < 1000
-
 def _goDown(self, mode, callback=None, params = None):
     # detemenos el modo navegación
     self._stopGo()
 
-    # Get mode ID
-    mode_id = self.vehicle.mode_mapping()[mode]
-    self.vehicle.mav.set_mode_send(
-        self.vehicle.target_system,
-        mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
-        mode_id)
-    # esperamos a que el dron esté en tierra
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition=self._checkOnHearth,
-    )
+    estado = self.state
+    if not self.setFlightMode(mode):
+        # el dron no ha aceptado la orden, así que sigue volando
+        if self.state == estado:
+            self.state = 'flying'
+        return False
+    # esperamos a que el dron esté en tierra, con los motores desarmados
+    if not self._esperaDesarme(('RTL', 'LAND'), estado):
+        return False
     if self.verbose:
         logging.info("Dron en tierra")
 
-    #self.vehicle.motors_disarmed_wait()
     self.state = "connected"
     if callback != None:
         if self.id == None:
@@ -37,15 +31,17 @@ def _goDown(self, mode, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 def RTL (self, blocking=True, callback=None, params = None):
-    if self.state == 'flying':
+    # también se puede interrumpir un despegue
+    if self.state in ('flying', 'takingOff'):
         if self.verbose:
             logging.info("Inicio retorno")
         self.state = 'returning'
         if blocking:
-            self._goDown('RTL')
+            return self._goDown('RTL')
         else:
             goingDownThread = threading.Thread(target=self._goDown, args=['RTL', callback, params])
             goingDownThread.start()
@@ -54,12 +50,13 @@ def RTL (self, blocking=True, callback=None, params = None):
         return False
 
 def land (self, blocking=True, callback=None, params = None):
-    if self.state == 'flying' or self.state == 'returning':
+    # también se puede interrumpir un despegue
+    if self.state in ('flying', 'takingOff', 'returning'):
         self.state = 'landing'
         if self.verbose:
             logging.info("Inicio aterrizaje")
         if blocking:
-            self._goDown('LAND')
+            return self._goDown('LAND')
         else:
             goingDownThread = threading.Thread(target=self._goDown, args=['LAND', callback, params])
             goingDownThread.start()

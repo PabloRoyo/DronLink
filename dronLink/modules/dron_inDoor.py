@@ -59,145 +59,114 @@ def _ActivaLimitesIndoor(self, callback = None):
         logging.info("Activo control de límites InDoor")
     # Esta función se ejecuta en un thread y está pendiente de que el dron no se salte los límites
     SAFE_MODES = ['GUIDED', 'LOITER', 'ALT_HOLD', 'POSHOLD']
-    # tomo nota de la velocidad de loites
-    loiterSpeed = self.getParams(["LOIT_SPEED"])[0]['LOIT_SPEED']
-    # preparo variables para tomar nota de si estoy en zona de peligro
-    peligro = False
-    if self.obstaculos:
-        peligroObstaculo = [False]*len(self.obstaculos)
+
+    def avisa(cod, nivel):
+        # el callback es opcional
+        if callback:
+            callback(self.id, cod, nivel)
+
+    def corrigeAltura(cod, direccion):
+        avisa(cod, 1)  # Aviso de que he superado la altura mínima o la máxima
+        # guardo el modo que tengo en este momento
+        mode = self.flightMode
+        # pongo modo guiado
+        self.setFlightMode('GUIDED')
+        # subo o bajo 1 metro
+        self.move_distance(direccion, 1)
+        if self._sigueGuiado():
+            # restauro el modo que tenía
+            if mode != 'GUIDED':
+                self.setFlightMode(mode)
+            if self.verbose:
+                logging.info("Vuelve a estar dentro de los límites")
+            avisa(cod, 0)  # Aviso de que se ha recuperado la posición
+
+    # El código 0 es el fence de inclusión y los siguientes son los obstáculos
+    fences = []
+    if self.inclusion:
+        fences.append((0, self.inclusion))
+    for i, obstaculo in enumerate(self.obstaculos or []):
+        fences.append((i + 1, obstaculo))
+    # Para cada fence, el nivel en el que estoy: 0 (seguro), 1 (peligro) o 2 (violado)
+    niveles = {cod: 0 for cod, poligono in fences}
+    # y la distancia a la que estaba justo al entrar en zona de peligro
+    distanciaFuera = {}
+
+    # Velocidad de loiter normal, para recuperarla al salir de la zona de peligro.
+    # Vale None mientras no la he reducido
+    loiterSpeed = None
+
     while self.checkingInDoorLimits:
-        # veamos si he superado el limite inferior
-        if self.minAltLocal:
-            if self.alt is not None and self.flightMode is not None:
-                # la comprobación la hago si no estoy en land o RTL
-                if self.alt < self.minAltLocal and self.flightMode in SAFE_MODES:
-                    if callback:
-                        if self.verbose:
-                            logging.info("Superada la altura minima")
-                        callback(self.id,-2, 1)  # Aviso de que he superado la altura mínima
-                    # guardo el modo que tengo en este momento
-                    mode = self.flightMode
-                    # pongo modo guiado
-                    self.setFlightMode('GUIDED')
-                    # subo 1 metro
-                    self.move_distance('Up', 1)
-                    # restauto el modo que tenía
-                    self.setFlightMode(mode)
-                    if callback:
-                        if self.verbose:
-                            logging.info("Vuelve a estar dentro de los límites")
-                        callback(self.id, -2, 0)  # Aviso de que se ha recuperado la posición
-        # veamos si he superado el limite superior
-        if self.maxAltLocal:
-            if self.alt is not None and self.flightMode is not None:
-                if self.alt > self.maxAltLocal and self.flightMode in SAFE_MODES:
-                    if self.verbose:
-                        logging.info("Superada la altura máxima")
-                    if callback:
-                        callback(self.id, -1, 1)  # Aviso de que se ha detectado altura maxima
-                    mode = self.flightMode
-                    self.setFlightMode('GUIDED')
-                    self.move_distance('Down', 1)
-                    self.setFlightMode(mode)
-                    if self.verbose:
-                        logging.info("Vuelve a estar dentro de los límites")
-                    if callback:
-                        callback(self.id, -1, 0)  # Aviso de que ya se ha recuperado la posición
+        if self.state == 'flying' and self.flightMode in SAFE_MODES:
+            # las comprobaciones de altura no las hago si no estoy volando o si estoy en land o RTL
+            if self.minAltLocal is not None and self.alt < self.minAltLocal:
+                if self.verbose:
+                    logging.info("Superada la altura minima")
+                corrigeAltura(-2, 'Up')
+            elif self.maxAltLocal is not None and self.alt > self.maxAltLocal:
+                if self.verbose:
+                    logging.info("Superada la altura máxima")
+                corrigeAltura(-1, 'Down')
 
-
-        if self.inclusion:
+        if self._armado:
             # veamos en qué posición estamos (coordenadas NED)
             punto = (self.position[0], self.position[1])
-            # y la distancia que me separa del fence de inclusión
-            d = self._distancia_minima_punto_a_poligono(self.inclusion, punto)
-            # considero que estoy en peligro si me he acercado a una distancia
-            # que el dron puede recorrer en 1 segundo a la velocidad que lleva en ese momento
-            # pero con un mínimo de 2 metros
-            if d < max (self.groundSpeed, 2) and not peligro:
-                if self.verbose:
-                    logging.info("En zona de peligro")
-                if callback:
-                    callback(self.id, 0, 1)  # Aviso de que entro en zona de peligro
-
-                peligro = True
-                # tomo nota de la distancia a la que estoy justo al entrar en zona de peligro
-                distanciaFuera = d
-                # me guardo la velocidad Loiter para poder recuperarta despues
-                loiterSpeed = self.getParams(["LOIT_SPEED"])[0]['LOIT_SPEED']
-                # reduzco mucho la velocidad de loiter
-                newParameters = [{'ID': "LOIT_SPEED", 'Value': 20}]
-                self.setParams(newParameters)
-
-
-            elif peligro:
-                # estoy en zona de peligro
-                if d > distanciaFuera:
-                    # ha me he alejado lo suficiente
-                    # recupero la velocidad de loiter que tenía al entrar en peligro
-                    newParameters = [{'ID': "LOIT_SPEED", 'Value':loiterSpeed}]
-                    self.setParams(newParameters)
-                    peligro = False
-                    if self.verbose:
-                        logging.info("Fuera de peligro")
-                    callback(self.id, 0, 0)  # Aviso de que entro en zona segura'
-                elif d < 0.2:
-                    # estoy ya encima del límite
-                    if self.verbose:
-                        logging.info("Violación del límite. Retorno a casa")
-                    if callback:
-                        callback(self.id, 0, 2)  # Aviso de que me he salido del fence
-                    # ordeno RTL
-                    self.setFlightMode("RTL")
-                    # restauro la velocidad que tenía cuando entré en zona de peligro, por si quiero
-                    # volver a despegar y seguir volando
-                    newParameters = [{'ID': "LOIT_SPEED", 'Value': loiterSpeed}]
-                    self.setParams(newParameters)
-
-
-        # ahora miro los obstáculos. El proceso es exactamente el mismo
-        if self.obstaculos:
-            for i in range(len(self.obstaculos)):
-                poligono = self.obstaculos[i]
-                # veamos en qué posición estamos (coordenadas NED)
-                punto = (self.position[0], self.position[1])
-                # y la distancia que me separa del obstáculo
+            for cod, poligono in fences:
+                # la distancia que me separa del límite
                 d = self._distancia_minima_punto_a_poligono(poligono, punto)
-
-                if d < max(self.groundSpeed, 2) and not peligroObstaculo[i]:
+                # No basta con mirar la distancia: si el dron va rápido puede haber cruzado ya el límite
+                dentro = self._punto_en_poligono(poligono, punto)
+                violado = dentro != (cod == 0)
+                # considero que estoy en peligro si me he acercado a una distancia
+                # que el dron puede recorrer en 1 segundo a la velocidad que lleva en ese momento
+                # pero con un mínimo de 2 metros
+                if niveles[cod] < 2 and (violado or (niveles[cod] == 1 and d < 0.2)):
+                    # estoy ya encima del límite o lo he cruzado
                     if self.verbose:
-                        logging.info("Cerca del obstáculo %s", str(i))
-                    if callback:
-                        callback(self.id, i + 1, 1)  # Aviso de que entro en peligro
+                        logging.info("Violación del límite %s. Retorno a casa", str(cod))
+                    niveles[cod] = 2
+                    distanciaFuera.setdefault(cod, 2)
+                    avisa(cod, 2)
+                    if self.state == 'flying' and self.flightMode in SAFE_MODES:
+                        # ordeno RTL sin esperar a que acabe
+                        self.RTL(blocking=False)
+                elif niveles[cod] == 0 and d < max(self.groundSpeed, 2):
+                    if self.verbose:
+                        logging.info("En zona de peligro del límite %s", str(cod))
+                    niveles[cod] = 1
+                    distanciaFuera[cod] = d
+                    avisa(cod, 1)
+                elif niveles[cod] > 0 and not violado and d > distanciaFuera[cod]:
+                    # me he alejado lo suficiente
+                    if self.verbose:
+                        logging.info("Fuera de peligro del límite %s", str(cod))
+                    niveles[cod] = 0
+                    del distanciaFuera[cod]
+                    avisa(cod, 0)
 
-                    peligroObstaculo [i] = True
-                    distanciaFuera = d
-                    loiterSpeed = self.getParams(["LOIT_SPEED"])[0]['LOIT_SPEED']
-                    newParameters = [{'ID': "LOIT_SPEED", 'Value': 20}]
-                    self.setParams(newParameters)
-
-                elif peligroObstaculo[i]:
-                    if d > distanciaFuera:
-                        if self.verbose:
-                            logging.info("Vuelve a estar lejos del obstáculo %s", str(i))
-                        if callback:
-                            callback(self.id, i + 1, 2)  # Aviso de que me he alejado lo suficiente del obstáculo
-                        newParameters = [{'ID': "LOIT_SPEED", 'Value': loiterSpeed}]
-                        self.setParams(newParameters)
-                        peligroObstaculo[i] = False
-                        callback(self.id, i+1, 0)  # Aviso de que entro en zona segura
-                    elif d < 0.2:
-                        # estoy encima del obstáculo. Ordeno RTL
-                        if self.verbose:
-                            logging.info("Encima del obstáculo %s. Regreso a casa", str(i))
-                        self.setFlightMode("RTL")
-                        # restauro la velocidad que tenía cuando entré en zona de peligro
-                        newParameters = [{'ID': "LOIT_SPEED", 'Value': loiterSpeed}]
-                        self.setParams(newParameters)
+        # mientras esté cerca de algún límite reduzco mucho la velocidad de loiter. En cuanto no lo esté de
+        # ninguno (o esté retornando) recupero la que tenía
+        peligro = 1 in niveles.values() and 2 not in niveles.values()
+        if peligro and loiterSpeed is None:
+            result = self.getParams(["LOIT_SPEED"])
+            if result:
+                loiterSpeed = result[0]['LOIT_SPEED']
+                self.setParams([{'ID': "LOIT_SPEED", 'Value': 20}])
+        elif not peligro and loiterSpeed is not None:
+            self.setParams([{'ID': "LOIT_SPEED", 'Value': loiterSpeed}])
+            loiterSpeed = None
 
         time.sleep(0.1)
 
+    if loiterSpeed is not None and self.message_handler.running:
+        # se ha desactivado el control mientras estaba en zona de peligro
+        self.setParams([{'ID': "LOIT_SPEED", 'Value': loiterSpeed}])
 
-def ActivaLimitesIndoor (self):
+
+def ActivaLimitesIndoor (self, callback = None):
+    # El callback puede indicarse aquí o en EstablecerLimites
+    if callback:
+        self.callback = callback
     # inicio en un thread el bucle de control
     self.checkingInDoorLimits = True
     threading.Thread(target=self._ActivaLimitesIndoor, args=[self.callback]).start()
@@ -206,6 +175,18 @@ def DesactivaLimitesIndoor (self):
     self.checkingInDoorLimits = False
     if self.verbose:
         logging.info("Desactivo control de límites InDoor")
+
+def _punto_en_poligono(self, poligono, punto):
+    # Función que dice si un punto está dentro de un polígono, contando cuántos lados
+    # cruza una semirrecta que sale del punto (si son impares, está dentro)
+    x, y = punto
+    dentro = False
+    for i in range(len(poligono)):
+        x1, y1 = poligono[i]
+        x2, y2 = poligono[(i + 1) % len(poligono)]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            dentro = not dentro
+    return dentro
 
 # Las dos funciones siguientes se necesitan para calcular la distancia de un punto a un polígono
 

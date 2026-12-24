@@ -1,6 +1,3 @@
-import threading
-import time
-
 from pymavlink import mavutil
 
 def send_rc (self, roll, pitch, throttle, yaw ):
@@ -22,9 +19,19 @@ def _record_rc_info(self, msg):
         self.rc_pitch =msg.chan2_raw
         self.rc_roll =msg.chan1_raw
 
-def _send_rc_info(self, process_rc_info, freq):
-    self.sendRcInfo = True
-    while self.sendRcInfo:
+def send_rc_info (self, process_rc_info, freq=4):
+    # me aseguro de que el handler queda registrado una sola vez
+    self.message_handler.unregister_handler('RC_CHANNELS', self._record_rc_info)
+    self.message_handler.register_handler('RC_CHANNELS', self._record_rc_info)
+    # Pido datos de los canales de radio
+    self.vehicle.mav.request_data_stream_send(
+        self.vehicle.target_system, self.vehicle.target_component,
+        mavutil.mavlink.MAV_DATA_STREAM_RC_CHANNELS,
+        10,  # Hz
+        1  # activar
+    )
+
+    def envia():
         # preparo el paquete de datos de rc
         rc_info = {
             'throttle' : self.rc_throttle,
@@ -37,20 +44,8 @@ def _send_rc_info(self, process_rc_info, freq):
             process_rc_info (rc_info)
         else:
             process_rc_info  (self.id,rc_info)
-        time.sleep(1/freq)
 
-def send_rc_info (self, process_rc_info, freq=4):
-
-    self.message_handler.register_handler('RC_CHANNELS', self._record_rc_info)
-    # Pido datos del sensor de distancia
-    self.vehicle.mav.request_data_stream_send(
-        self.vehicle.target_system, self.vehicle.target_component,
-        mavutil.mavlink.MAV_DATA_STREAM_RC_CHANNELS,
-        10,  # Hz
-        1  # activar
-    )
-    rcThread = threading.Thread(target=self._send_rc_info, args=[process_rc_info,freq])
-    rcThread.start()
+    self._iniciaEnvio('rc', envia, freq)
 
 def stop_sending_rc_info (self):
-    self.sendRcInfo = False
+    self._detieneEnvio('rc')

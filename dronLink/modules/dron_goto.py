@@ -52,22 +52,20 @@ def _checkGlobalArrived (self, msg, destino):
 
 
 def _goto (self, lat, lon, alt, callback=None, params = None):
+    orden = self._nuevaOrden('movimiento')
     # detenemos el modo navegación
     self._stopGo()
     self.vehicle.mav.send(
         mavutil.mavlink.MAVLink_set_position_target_global_int_message(10, self.vehicle.target_system,
                                                                        self.vehicle.target_component,
                                                                        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-                                                                       int(0b110111111000), int(lat * 10 ** 7),
-                                                                       int(lon * 10 ** 7), alt, 0, 0, 0, 0, 0, 0, 0,
+                                                                       int(0b110111111000), round(lat * 10 ** 7),
+                                                                       round(lon * 10 ** 7), alt, 0, 0, 0, 0, 0, 0, 0,
                                                                        0))
     if self.verbose:
         logging.info("Inicio go to global")
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition=self._checkGlobalArrived,
-        params=(lat, lon, alt)
-    )
+    if self._esperaEnVuelo('GLOBAL_POSITION_INT', self._checkGlobalArrived, (lat, lon, alt), orden=orden) is None:
+        return False
     if self.verbose:
         logging.info("Destino alcanzado")
 
@@ -82,14 +80,18 @@ def _goto (self, lat, lon, alt, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 def goto(self, lat, lon, alt, blocking=True, callback=None, params = None):
+    if not self._puedeMoverse("goto"):
+        return False
     if blocking:
-        self._goto(lat, lon, alt)
+        return self._goto(lat, lon, alt)
     else:
         gotoThread = threading.Thread(target=self._goto, args=[lat, lon, alt, callback, params])
         gotoThread.start()
+        return True
 
 
 def _checkLocalArrived (self, msg, destination):
@@ -101,6 +103,7 @@ def _checkLocalArrived (self, msg, destination):
 
 
 def _gotoLocal (self, x, y, z,  callback=None, params = None):
+    orden = self._nuevaOrden('movimiento')
     # detenemos el modo navegación
     self._stopGo()
     self.vehicle.mav.set_position_target_local_ned_send(
@@ -112,11 +115,8 @@ def _gotoLocal (self, x, y, z,  callback=None, params = None):
         0, 0, 0, 0, 0, 0, 0,0)
     if self.verbose:
         logging.info("Inicio go to local")
-    msg = self.message_handler.wait_for_message(
-        'LOCAL_POSITION_NED',
-        condition=self._checkLocalArrived,
-        params=(x,y,z)
-    )
+    if self._esperaEnVuelo('LOCAL_POSITION_NED', self._checkLocalArrived, (x, y, z), orden=orden) is None:
+        return False
     if self.verbose:
         logging.info("Destino alcanzado")
     if callback != None:
@@ -130,11 +130,15 @@ def _gotoLocal (self, x, y, z,  callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 def gotoLocal(self, x,y,z, blocking=True, callback=None, params = None):
+    if not self._puedeMoverse("gotoLocal"):
+        return False
     if blocking:
-        self._gotoLocal(x,y,z)
+        return self._gotoLocal(x,y,z)
     else:
         gotoThread = threading.Thread(target=self._gotoLocal, args=[x,y,z, callback, params])
         gotoThread.start()
+        return True

@@ -5,10 +5,9 @@ import pymavlink.dialects.v20.all as dialect
 
 def _checkHeadingReached (self, msg, absoluteDegrees):
     heading =float (msg.hdg/ 100)
-    if abs(heading-absoluteDegrees) < 5:
-        return True
-    else:
-        return False
+    # calculo la diferencia por el camino más corto, porque entre 359 y 1 solo hay 2 grados
+    diferencia = (heading - absoluteDegrees + 180) % 360 - 180
+    return abs(diferencia) < 5
 
 
 def fixHeading (self):
@@ -31,6 +30,7 @@ def unfixHeading (self):
 
 
 def _changeHeading (self, absoluteDegrees, callback=None, params = None):
+    orden = self._nuevaOrden('giro')
     # para cambiar el heading en necesario detener el modo navegación
     self._stopGo()
     self.vehicle.mav.command_long_send(
@@ -46,11 +46,8 @@ def _changeHeading (self, absoluteDegrees, callback=None, params = None):
     if self.verbose:
         logging.info("Inicio cambio de heading a: %s", str(absoluteDegrees))
     # espero hasta que haya alcanzado la orientación indicada
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition = self._checkHeadingReached,
-        params = absoluteDegrees
-    )
+    if self._esperaEnVuelo('GLOBAL_POSITION_INT', self._checkHeadingReached, absoluteDegrees, orden=orden) is None:
+        return False
     if self.verbose:
         logging.info("Cambio de heading completado")
     if callback != None:
@@ -64,20 +61,18 @@ def _changeHeading (self, absoluteDegrees, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 def _rotate (self, offset,direction = 'cw', callback=None, params = None):
+    orden = self._nuevaOrden('giro')
     # para cambiar el heading en necesario detener el modo navegación
     self._stopGo()
     if direction == 'cw':
         dir = 1
-        finalHeading = self.heading + offset
-        if finalHeading > 360:
-            finalHeading = finalHeading - 360
+        finalHeading = (self.heading + offset) % 360
     else:
         dir = -1
-        finalHeading = self.heading - offset
-        if finalHeading < 0:
-            finalHeading = finalHeading + 360
+        finalHeading = (self.heading - offset) % 360
     self.vehicle.mav.command_long_send(
         self.vehicle.target_system,
         self.vehicle.target_component,
@@ -91,11 +86,8 @@ def _rotate (self, offset,direction = 'cw', callback=None, params = None):
     if self.verbose:
         logging.info("Inicio rotación de %s grados", str(offset))
     # espero hasta que haya alcanzado la orientación indicada
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition = self._checkHeadingReached,
-        params = finalHeading
-    )
+    if self._esperaEnVuelo('GLOBAL_POSITION_INT', self._checkHeadingReached, finalHeading, orden=orden) is None:
+        return False
     if self.verbose:
         logging.info("Rotación completada")
     if callback != None:
@@ -109,13 +101,14 @@ def _rotate (self, offset,direction = 'cw', callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 
 def changeHeading (self, absoluteDegrees,blocking=True, callback=None, params = None):
     if self.state == 'flying':
         if blocking:
-            self._changeHeading(absoluteDegrees)
+            return self._changeHeading(absoluteDegrees)
         else:
             changeHeadingThread = threading.Thread(target=self._changeHeading, args=[absoluteDegrees, callback, params])
             changeHeadingThread.start()
@@ -126,7 +119,7 @@ def changeHeading (self, absoluteDegrees,blocking=True, callback=None, params = 
 def rotate (self,offset, direction = 'cw', blocking=True, callback=None, params = None):
     if self.state == 'flying':
         if blocking:
-            self._rotate(offset, direction)
+            return self._rotate(offset, direction)
         else:
             changeHeadingThread = threading.Thread(target=self._rotate, args=[offset,direction, callback, params])
             changeHeadingThread.start()

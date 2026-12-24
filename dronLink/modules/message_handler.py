@@ -1,3 +1,4 @@
+import logging
 import threading
 import queue
 from pymavlink import mavutil
@@ -87,8 +88,10 @@ class MessageHandler:
 
     '''
 
-    def __init__(self, vehicle):
+    def __init__(self, vehicle, conexionPerdida = None):
         self.vehicle = vehicle
+        # función que hay que ejecutar si se corta la conexión
+        self.conexionPerdida = conexionPerdida
         # Aqui se encolan las peticiones asíncronas, es decir, se indica qué tipo de mensaje se quiere y cual es la
         # funcion (que podemos llamar callback o handler) que hay que ejecutar cada vez que llega un mensaje de ese tipo
         # la estructura es una lista de tipos de mensajes y para cada tipo de mensaje tenemos una lista de handlers (callbacks)
@@ -106,37 +109,58 @@ class MessageHandler:
     def _message_loop(self):
         while self.running:
             # espero un mensaje. Este es el único punto en el que espermos un mensaje
-            #msg = self.vehicle.recv_match(blocking=True, timeout=3)
-            msg = self.vehicle.recv_match(blocking=True)
+            # El timeout es para poder comprobar periódicamente si hay que acabar
+            try:
+                msg = self.vehicle.recv_match(blocking=True, timeout=1)
+            except Exception:
+                perdida = self.running
+                self.running = False
+                if perdida:
+                    logging.error("Se ha perdido la conexión con el dron")
+                    if self.conexionPerdida:
+                        self.conexionPerdida()
+                break
 
             if msg:
                 msg_type = msg.get_type()
 
                 # primero miramos si hay alguna petición síncrona para este mensaje
                 with self.lock:
-                    sendMessage = False
                     for waiting in self.waiting_threads:
-                        if waiting['msg_type'] == msg_type:
-                            if not waiting['condition']:
-                                sendMessage = True
-                            elif waiting['params']:
-                                sendMessage = waiting['condition'](msg, waiting['params'])
-                            else:
-                                sendMessage = waiting['condition'](msg)
+                        if self._satisface(waiting, msg, msg_type):
                             # hemos encontrado a alguien que está esperando este mensaje en la cola que nos dió
                             # le pasamos el mensaje
-                            if sendMessage:
-                                waiting['queue'].put(msg)
-                                # y lo quitamos de la cola porque ya ha sido atendido
-                                #self.waiting_threads.remove(waiting)
-                                break
+                            waiting['queue'].put(msg)
+                            # y lo quitamos de la lista porque ya ha sido atendido
+                            self.waiting_threads.remove(waiting)
+                            break
+                    # hago una copia porque la lista de handlers puede cambiar mientras la recorro
+                    callbacks = list(self.handlers.get(msg_type, []))
 
                 # ahora atendemos a las peticiones asíncronas
-                if msg_type in self.handlers:
-                    # vemos si este tipo de mensaje está en la lista de handlers
-                    for callback in self.handlers[msg_type]:
-                        # Ejecutamos todos los handlers asociados a este tipo de mensaje
+                for callback in callbacks:
+                    # Ejecutamos todos los handlers asociados a este tipo de mensaje
+                    try:
                         callback(msg)
+                    except Exception:
+                        # un error en un handler no puede dejarnos sin recibir mensajes
+                        logging.exception("Error al procesar un mensaje %s", msg_type)
+
+    def _satisface(self, waiting, msg, msg_type):
+        # comprueba si el mensaje es el que se espera en esa petición
+        tipos = waiting['msg_type']
+        if msg_type != tipos and not (isinstance(tipos, (tuple, list)) and msg_type in tipos):
+            return False
+        try:
+            if not waiting['condition']:
+                return True
+            # comparo con None porque 0 es un parámetro válido (por ejemplo, heading 0)
+            if waiting['params'] is not None:
+                return waiting['condition'](msg, waiting['params'])
+            return waiting['condition'](msg)
+        except Exception:
+            logging.exception("Error al comprobar la condición de un mensaje %s", msg_type)
+            return False
 
     def register_handler(self, msg_type, callback):
         with self.lock:
@@ -157,6 +181,7 @@ class MessageHandler:
                     
     def wait_for_message(self, msg_type, condition=None, params= None, timeout = None, wait = True):
         # Le indico al handler el mensaje que necesito (tipo y condicion)
+        # El tipo puede ser también una tupla de tipos, si me sirve cualquiera de ellos
         # Puedo indicarle que no espere
         # En el caso de que espere le indico  el timeout
         # Creo una cola en la que quiero que el handler me deje el mensaje que espero
@@ -173,15 +198,7 @@ class MessageHandler:
             self.waiting_threads.append(waiting)
         if wait:
             # me quedo a esperar el mensaje
-            try:
-                # aqui espero que me ponga el mensaje en la cola que le he indicado
-                msg = waiting['queue'].get(timeout=timeout)
-            except queue.Empty:
-                # si ha pasado el timeout retorno un mensaje vacio
-                msg = None
-            # elimino el registro del handler porque ya ha sido resuelto
-            self.waiting_threads.remove(waiting)
-            return msg
+            return self.wait_now(waiting, timeout)
         else:
             # si no tengo que esperar devuelvo la estructura de datos que se necesitará para esperar más adelante
             return waiting
@@ -196,36 +213,18 @@ class MessageHandler:
         except queue.Empty:
             # si ha pasado el timeout retorno un mensaje vacio
             msg = None
-        self.waiting_threads.remove(waiting)
+        # elimino la petición, por si ha acabado por timeout
+        self.cancel(waiting)
         return msg
 
-    def wait_for_message2(self, msg_type, condition=None, params= None, timeout=None):
-        # Le indico al handler el mensaje que necesito (tipo y condicion) y me espero a recogerlo
-        # tanto tiempo como indique el timeout
-        # Creo una cola en la que quiero que el handler me deje el mensaje que espero
-        msg_queue = queue.Queue()
-        # Preparo la información de lo que espero
-        waiting = {
-            'msg_type': msg_type,
-            'condition': condition,
-            'params': params,
-            'queue': msg_queue
-        }
-        #with self.lock:
-        # Le envío al handles la información de lo que espero
-        self.waiting_threads.append(waiting)
-        try:
-            # aqui espero que me ponga el mensaje en la cola que le he indicado
-            print ('espero el mensaje')
-            msg = msg_queue.get(timeout=timeout)
-            print ('ya tengo el mensaje ', msg)
-        except queue.Empty:
-            # si ha pasado el timeout retorno un mensaje vacio
-            print ('la cola esta vacia')
-            msg = None
-        self.waiting_threads.remove(waiting)
-        return msg
+    def cancel(self, waiting):
+        # retira una petición síncrona que ya no interesa
+        with self.lock:
+            if waiting in self.waiting_threads:
+                self.waiting_threads.remove(waiting)
 
     def stop(self):
         self.running = False
-        self.thread.join()
+        # si me llaman desde un handler estoy en el propio thread y no puedo esperar a que acabe
+        if threading.current_thread() is not self.thread:
+            self.thread.join()

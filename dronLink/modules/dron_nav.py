@@ -10,6 +10,7 @@ Para acabar la navegación hay que ejecutar el método stopGo
 
 '''
 import logging
+import math
 import threading
 import time
 from pymavlink import mavutil
@@ -67,75 +68,86 @@ def _prepare_command(self, velocity_x, velocity_y, velocity_z, bodyRef = False):
     return msg
 
 
-def _goingTread(self):
-    self.cmd = self._prepare_command(0, 0, 0)
-    while self.going:
-        self.vehicle.mav.send(self.cmd)
-        time.sleep(1)
-    self.cmd = self._prepare_command(0, 0, 0)
-    time.sleep(1)
+def _goingThread(self, parar):
+    # cada thread tiene su propio evento de parada. Así, si se detiene la navegación y se inicia otra
+    # enseguida no pueden quedar dos threads enviando órdenes a la vez
+    while not parar.wait(1):
+        # vuelvo a comprobar la parada con el lock que usa _stopGo. Si no, este thread podría despertar justo antes
+        # de la parada y enviar la orden antigua después de la siguiente (por ejemplo, un goto), que quedaría anulada
+        with self._goLock:
+            if parar.is_set():
+                break
+            self.vehicle.mav.send(self.cmd)
 
 def _startGo(self):
     if self.state == 'flying':
         # ponemos en marcha el thread que va recordando al dron hacia dónde debe navegar
         self.going = True
-        startGoThread = threading.Thread(target=self._goingTread)
+        self._goThreadStop = threading.Event()
+        startGoThread = threading.Thread(target=self._goingThread, args=[self._goThreadStop])
         startGoThread.start()
 
 def _stopGo(self):
     # detengo el thread de navegación
-    self.going = False
+    with self._goLock:
+        self.going = False
+        if self._goThreadStop:
+            self._goThreadStop.set()
+            self._goThreadStop = None
 
 
 
 
 def changeNavSpeed (self, speed):
     self.navSpeed = speed
-    newParameters = [{'ID': "WP_SPD", 'Value': speed*100}]
+    # uso el nombre clásico del parámetro, que va en cm/s. Si el firmware usa el nombre
+    # nuevo (WP_SPD, en m/s) setParams hace la conversión
+    newParameters = [{'ID': "WPNAV_SPEED", 'Value': speed*100}]
     self.setParams(newParameters)
     if self.verbose:
         logging.info("Nueva velocidad de navegación: %s", str(speed))
-    # vuelvo a ordenar que navegue en la dirección en la que estaba navegando
-    self.go (self.direction)
+    # si estaba navegando vuelvo a ordenar que navegue en la misma dirección, ya con la nueva velocidad
+    if self.going:
+        self.go (self.direction)
+
+# para cada dirección: velocidad en cada eje e indicación de si es relativa al cuerpo del dron
+_D = 1 / math.sqrt(2) # en las diagonales reparto la velocidad entre los dos ejes
+DIRECTIONS = {
+    "North": (1, 0, 0, False),
+    "South": (-1, 0, 0, False),
+    "East": (0, 1, 0, False),
+    "West": (0, -1, 0, False),
+    "NorthWest": (_D, -_D, 0, False),
+    "NorthEast": (_D, _D, 0, False),
+    "SouthWest": (-_D, -_D, 0, False),
+    "SouthEast": (-_D, _D, 0, False),
+    "Stop": (0, 0, 0, False),
+    "Forward": (1, 0, 0, True),
+    "Back": (-1, 0, 0, True),
+    "Left": (0, -1, 0, True),
+    "Right": (0, 1, 0, True),
+    "Up": (0, 0, -1, True),
+    "Down": (0, 0, 1, True)
+}
 
 def go(self, direction):
+    if direction not in DIRECTIONS:
+        logging.warning("Dirección de navegación desconocida: %s", str(direction))
+        return False
+    if not self._puedeMoverse("go " + direction):
+        self._stopGo()
+        return False
+    self._nuevaOrden('movimiento')
     speed = self.navSpeed
-    if not self.going:
-        # pongo al dron en modo navegación
-        self._startGo()
+    x, y, z, bodyRef = DIRECTIONS[direction]
     self.direction = direction
-    if self.going:
-        if direction == "North":
-            self.cmd = self._prepare_command(speed, 0, 0)  # NORTH
-        if direction == "South":
-            self.cmd = self._prepare_command(-speed, 0, 0)  # SOUTH
-        if direction == "East":
-            self.cmd = self._prepare_command(0, speed, 0)  # EAST
-        if direction == "West":
-            self.cmd = self._prepare_command(0, -speed, 0)  # WEST
-        if direction == "NorthWest":
-            self.cmd = self._prepare_command(speed, -speed, 0)  # NORTHWEST
-        if direction == "NorthEast":
-            self.cmd = self._prepare_command(speed, speed, 0)  # NORTHEST
-        if direction == "SouthWest":
-            self.cmd = self._prepare_command(-speed, -speed, 0)  # SOUTHWEST
-        if direction == "SouthEast":
-            self.cmd = self._prepare_command(-speed, speed, 0)  # SOUTHEST
-        if direction == "Stop":
-            self.cmd = self._prepare_command(0, 0, 0)  # STOP
-        if direction == "Forward":
-            self.cmd = self._prepare_command(speed, 0, 0, bodyRef = True)
-        if direction == "Back":
-            self.cmd = self._prepare_command(-speed, 0, 0, bodyRef=True)
-        if direction == "Left":
-            self.cmd = self._prepare_command(0, -speed, 0, bodyRef=True)
-        if direction == "Right":
-            self.cmd = self._prepare_command(0, speed, 0, bodyRef=True)
-        if direction == "Up":
-            self.cmd = self._prepare_command(0, 0, -speed, bodyRef=True)
-        if direction == "Down":
-            self.cmd = self._prepare_command(0, 0, speed, bodyRef=True)
-        if self.verbose:
-                logging.info("Navego en dirección %s", str(direction))
-
-
+    # primero preparo la orden y la envío. Después pongo en marcha el thread que la repite, si no lo estaba ya
+    cmd = self._prepare_command(speed * x, speed * y, speed * z, bodyRef=bodyRef)
+    with self._goLock:
+        self.cmd = cmd
+        self.vehicle.mav.send(self.cmd)
+        if not self.going:
+            self._startGo()
+    if self.verbose:
+        logging.info("Navego en dirección %s", str(direction))
+    return True

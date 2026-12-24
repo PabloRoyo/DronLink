@@ -1,87 +1,25 @@
-import json
 import logging
-import math
 import threading
-import time
 from pymavlink import mavutil
-
-from pymavlink import mavutil
-
-
-
-'''def _getMission2 (self, callback=None, params = None):
-    mission = None
-    # Solicitar la misión (waypoints) al autopiloto
-    self.vehicle.mav.mission_request_list_send( self.vehicle.target_system,  self.vehicle.target_component)
-    # espero el numero de waypoints
-    msg = self.message_handler.wait_for_message('MISSION_COUNT')
-    count = msg.count
-    print ('count: ', count)
-    if count < 2:
-        # no hay misión
-            return None
-    # Solicitar cada waypoint
-    for i in range(count):
-        self.vehicle.mav.mission_request_int_send( self.vehicle.target_system,  self.vehicle.target_component, i)
-    mission = {
-        'takeOffAlt': None,
-        'waypoints': []
-    }
-    # ahora espero los waypoints
-    fin = False
-    ccc = 0
-    while not fin:
-        msg = self.message_handler.wait_for_message('MISSION_ITEM_INT')
-        if msg.seq == 1:
-            # este es el waypoint que indica la altura de despeque
-            mission['takeOffAlt'] =  msg.z,
-        elif msg.seq in range (2, count-1):
-             # este es uno waypoints que hay que volar
-                #mission ['waypoints'].append ({'lat':msg.x * 1e-7, 'lon':msg.y * 1e-7, 'alt':msg.z })
-                mission['waypoints'].append(msg)
-        #elif msg.seq == count-1:
-        ccc = ccc +1
-
-
-        # este waypoint es el RTL
-        fin = True
-
-    if callback != None:
-        if self.id == None:
-            callback(mission)
-        else:
-            callback(self.id, mission)
-    else:
-        return mission
-
-'''
 
 
 def _getMission (self, callback=None, params = None):
-    mission = None
     if self.verbose:
         logging.info("Inicio recogida de datos de la misión")
-    # Solicitar la misión (waypoints) al autopiloto
-    self.vehicle.mav.mission_request_list_send( self.vehicle.target_system,  self.vehicle.target_component)
-    # espero el numero de waypoints
-    msg = self.message_handler.wait_for_message('MISSION_COUNT')
-    count = msg.count
+    mission_items = self._bajaItems(mavutil.mavlink.MAV_MISSION_TYPE_MISSION)
 
-    if count < 2:
+    if mission_items is None or len(mission_items) < 2:
         # no hay misión
         if self.verbose:
             logging.info("No hay misión")
+        if callback != None:
+            if self.id == None:
+                callback(None)
+            else:
+                callback(self.id, None)
         return None
     if self.verbose:
-        logging.info("El numero de datos de la misión es %s ", str(count))
-    mission_items = []
-    # Solicitar cada waypoint
-    for i in range(count):
-        self.vehicle.mav.mission_request_int_send( self.vehicle.target_system,  self.vehicle.target_component, i)
-        msg = self.message_handler.wait_for_message('MISSION_ITEM_INT')
-        mission_items.append (msg)
-        if self.verbose:
-            logging.info("Ya tengo el dato %s", str(i))
+        logging.info("El numero de datos de la misión es %s ", str(len(mission_items)))
     mission = {
         'takeOffAlt': None,
         'waypoints': []
@@ -92,7 +30,7 @@ def _getMission (self, callback=None, params = None):
         elif msg.command == 16:
             # el wp 0 lo ignoramos porque no pertenece a la estructura de la misión
             if msg.seq !=0:
-                mission['waypoints'].append({'lat': msg.x * 1e-7, 'lon': msg.y * 1e-7, 'alt': msg.z})
+                mission['waypoints'].append({'lat': msg.x / 1e7, 'lon': msg.y / 1e7, 'alt': msg.z})
         elif msg.command == 115:
             if msg.param4 == 0:
                 mission['waypoints'].append({'rotAbs': msg.param1})
@@ -149,16 +87,18 @@ def _executeFlightPlan (self, flightPlan, inWaypoint= None, callback=None, param
 
     takeOffAlt = flightPlan['takeOffAlt']
 
-    self.arm()
-
-    self.takeOff(takeOffAlt)
+    # si algo falla no tiene sentido continuar con el plan de vuelo
+    if not self.arm() or not self.takeOff(takeOffAlt):
+        logging.warning("No se ha podido iniciar el plan de vuelo")
+        return False
 
     waypoints = flightPlan['waypoints']
     for index,wp in enumerate(waypoints):
         if 'lat' in list(wp.keys()):
             if self.verbose:
                 logging.info("Vuelo al siguiente waypoint")
-            self.goto (float (wp['lat']), float(wp['lon']), float (wp['alt']))
+            if not self.goto (float (wp['lat']), float(wp['lon']), float (wp['alt'])):
+                return False
 
             if inWaypoint:
                 inWaypoint (index,wp)
@@ -166,36 +106,20 @@ def _executeFlightPlan (self, flightPlan, inWaypoint= None, callback=None, param
             absoluteDegrees = wp['rotAbs']
             if self.verbose:
                 logging.info("Nueva orientación: %s ", str(absoluteDegrees))
-            self.vehicle.mav.command_long_send(
-                self.vehicle.target_system,
-                self.vehicle.target_component,
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW,
-                0,
-                absoluteDegrees,  # param 1, yaw in degrees
-                45,  # param 2, yaw speed deg/s
-                1,  # param 3, direction -1 ccw, 1 cw
-                0,  # param 4, relative offset 1, absolute angle 0
-                0, 0, 0, 0)  # not used
-            time.sleep(5)
+            # espero a que complete el giro antes de continuar
+            if not self.changeHeading(absoluteDegrees):
+                return False
 
         if 'rotRel' in list(wp.keys()):
             angle = wp['rotRel']
             dir = wp['dir']
             if self.verbose:
                 logging.info("Giro %s grados", str(angle))
-            self.vehicle.mav.command_long_send(
-                self.vehicle.target_system,
-                self.vehicle.target_component,
-                mavutil.mavlink.MAV_CMD_CONDITION_YAW,
-                0,
-                angle,  # param 1, yaw in degrees
-                45,  # param 2, yaw speed deg/s
-                int(dir),  # param 3, direction -1 ccw, 1 cw
-                1,  # param 4, relative offset 1, absolute angle 0
-                0, 0, 0, 0)  # not used
-            time.sleep(5)
+            if not self.rotate(angle, 'cw' if int(dir) == 1 else 'ccw'):
+                return False
 
-    self.RTL()
+    if not self.RTL():
+        return False
 
 
     if callback != None:
@@ -209,6 +133,7 @@ def _executeFlightPlan (self, flightPlan, inWaypoint= None, callback=None, param
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 
@@ -254,18 +179,26 @@ def _uploadMission (self, mission, callback=None, params = None):
 
     # El primer wp debe ser la home position.
     # Averiguamos la home position
-    self.vehicle.mav.command_long_send(
-        self.vehicle.target_system,
-        self.vehicle.target_component,
-        mavutil.mavlink.MAV_CMD_GET_HOME_POSITION,
-        0, 0, 0, 0, 0, 0, 0, 0)
-
-    msg = self.message_handler.wait_for_message('HOME_POSITION')
-    #msg = self.vehicle.recv_match(type='HOME_POSITION', blocking=True)
+    # La pido con el mensaje actual y, si la versión de ArduPilot no lo soporta, con el antiguo
+    msg = None
+    for command, param in ((mavutil.mavlink.MAV_CMD_REQUEST_MESSAGE, mavutil.mavlink.MAVLINK_MSG_ID_HOME_POSITION),
+                           (mavutil.mavlink.MAV_CMD_GET_HOME_POSITION, 0)):
+        waiting = self.message_handler.wait_for_message('HOME_POSITION', wait=False)
+        self.vehicle.mav.command_long_send(
+            self.vehicle.target_system,
+            self.vehicle.target_component,
+            command,
+            0, param, 0, 0, 0, 0, 0, 0)
+        msg = self.message_handler.wait_now(waiting, timeout=3)
+        if msg:
+            break
+    if msg is None:
+        logging.warning("No se puede cargar la misión: el dron no tiene todavía home position")
+        return False
     msg = msg.to_dict()
     lat = msg['latitude']
     lon = msg['longitude']
-    alt = msg['altitude']
+    alt = msg['altitude'] / 1000  # viene en milímetros y la misión la necesita en metros
 
     # añadimos este primer waypoint a la mision
     wploader.append(mavutil.mavlink.MAVLink_mission_item_int_message(
@@ -284,7 +217,7 @@ def _uploadMission (self, mission, callback=None, params = None):
         mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
         mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, True,
         0, 0, 0, 0,
-        lat, alt, takOffAlt
+        lat, lon, takOffAlt
     ))
     seq += 1
 
@@ -296,7 +229,7 @@ def _uploadMission (self, mission, callback=None, params = None):
                 mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
                 mavutil.mavlink.MAV_CMD_NAV_WAYPOINT, 0, True,
                 0, 0, 0, 0,
-                int(wp["lat"] * 10 ** 7), int(wp["lon"] * 10 ** 7), int(wp["alt"])
+                round(wp["lat"] * 10 ** 7), round(wp["lon"] * 10 ** 7), wp["alt"]
             ))
             seq += 1  # Increase waypoint sequence for the next waypoint
         if 'rotAbs' in list(wp.keys()):
@@ -355,11 +288,10 @@ def _uploadMission (self, mission, callback=None, params = None):
         0, 0, 0
     ))
     # borramos la misión que tiene ahora el autopiloto
+    waiting = self.message_handler.wait_for_message(
+        'MISSION_ACK', condition=self._checkItems, params=mavutil.mavlink.MAV_MISSION_TYPE_MISSION, wait=False)
     self.vehicle.mav.mission_clear_all_send( self.vehicle.target_system,  self.vehicle.target_component)
-    '''msg = None
-    while not msg:
-        msg = self.vehicle.recv_match(type='MISSION_ACK', blocking=True, timeout = 3)'''
-    msg = self.message_handler.wait_for_message('MISSION_ACK', timeout=3)
+    self.message_handler.wait_now(waiting, timeout=3)
     # miro si tengo que fijar la velocidad de navegación
     if 'speed' in list(mission.keys()):
         speed = mission['speed']*100    # la velocidad viene en m y hay que indicarla en cm
@@ -367,25 +299,11 @@ def _uploadMission (self, mission, callback=None, params = None):
         self.setParams(speedParameter)
 
 
-    # Enviamos el numero de items de la nueva misión
-    self.vehicle.waypoint_count_send(len(wploader))
-
     # Enviamos los items
     if self.verbose:
         logging.info("Inicio la caraga de %s datos", str(len(wploader)))
-
-    for i in range(len(wploader)):
-        msg = self.message_handler.wait_for_message('MISSION_REQUEST')
-        #msg = self.vehicle.recv_match(type=['MISSION_REQUEST_INT', 'MISSION_REQUEST'], blocking=True, timeout = 3)
-        self.vehicle.mav.send(wploader[msg.seq])
-        if self.verbose:
-            logging.info("Cargado el dato %s ", str(i))
-
-        if msg.seq == len(wploader) - 1:
-            break
-
-
-    msg = self.message_handler.wait_for_message('MISSION_ACK', timeout=3)
+    if not self._subeItems(wploader, mavutil.mavlink.MAV_MISSION_TYPE_MISSION):
+        return False
     if self.verbose:
             logging.info("Mision cargada")
     if callback != None:
@@ -399,43 +317,29 @@ def _uploadMission (self, mission, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 
 
 def _executeMission (self, callback=None, params = None):
 
-    mode = 'GUIDED'
-    # Get mode ID
-    mode_id = self.vehicle.mode_mapping()[mode]
-    self.vehicle.mav.set_mode_send(
-        self.vehicle.target_system,
-        mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
-        mode_id)
-    #arm_msg = self.vehicle.recv_match(type='COMMAND_ACK', blocking=True, timeout =3)
-    msg = self.message_handler.wait_for_message('COMMAND_ACK', timeout=3)
-
-
-    self.vehicle.mav.command_long_send(self.vehicle.target_system, self.vehicle.target_component,
-                                         mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0, 1, 0, 0, 0, 0, 0, 0)
-    self.vehicle.motors_armed_wait()
+    if self.state == 'connected' and not self._arm():
+        return False
+    if self.state != 'armed':
+        logging.warning("No se puede ejecutar la misión: el dron tiene que estar en tierra (estado: %s)", self.state)
+        return False
     if self.verbose:
         logging.info("Inicio la ejecución de la misión")
 
-    self.vehicle.mav.command_long_send(
-        self.vehicle.target_system,
-        self.vehicle.target_component,
-        mavutil.mavlink.MAV_CMD_MISSION_START,
-        0, 0, 0, 0, 0, 0, 0, 0)
+    result = self._enviaComando(mavutil.mavlink.MAV_CMD_MISSION_START)
+    if self._rechazado(result, "iniciar la misión"):
+        return False
 
     self.state = 'flying'
-    #  damos un tiempo para que el dron esté en el aire
-    time.sleep(10)
-    # esperamos a que acabe la mision
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition=self._checkOnHearth,
-    )
+    # esperamos a que acabe la mision, que incluye el aterrizaje y el desarme de los motores
+    if not self._esperaDesarme(('AUTO', 'RTL', 'LAND'), 'flying'):
+        return False
     if self.verbose:
             logging.info("Misión completada")
     self.state = 'connected'
@@ -450,11 +354,12 @@ def _executeMission (self, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 def uploadMission(self,mission, blocking=True, callback=None, params = None):
     if blocking:
-        self._uploadMission(mission)
+        return self._uploadMission(mission)
     else:
         missionThread = threading.Thread(target=self._uploadMission, args=[mission, callback, params])
         missionThread.start()
@@ -462,7 +367,7 @@ def uploadMission(self,mission, blocking=True, callback=None, params = None):
 
 def executeMission(self, blocking=True, callback=None, params = None):
     if blocking:
-        self._executeMission()
+        return self._executeMission()
     else:
         missionThread = threading.Thread(target=self._executeMission, args=[callback, params])
         missionThread.start()

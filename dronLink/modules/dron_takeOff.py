@@ -3,27 +3,36 @@ import threading
 import time
 from pymavlink import mavutil
 
+def _altitudeTolerance (aTargetAltitude):
+    # medio metro, salvo para alturas pequeñas, en las que medio metro sería demasiado
+    return min(0.5, max(0.15, 0.1 * abs(aTargetAltitude)))
+
 def _checkAltitudeReached (self, msg, aTargetAltitude):
-    if msg.relative_alt in range (aTargetAltitude  * 1000 -500,  aTargetAltitude  * 1000 +500):
-        return True
-    else:
-        return False
+    # la altura objetivo puede tener decimales
+    return abs(msg.relative_alt / 1000 - aTargetAltitude) < _altitudeTolerance(aTargetAltitude)
 
 def _takeOff(self, aTargetAltitude,callback=None, params = None):
     if self.verbose:
         logging.info("Inicio el despegue")
     self.state = "takingOff"
-    self.vehicle.mav.command_long_send(self.vehicle.target_system, self.vehicle.target_component,
-                                         mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, 0, aTargetAltitude)
-
+    result = self._enviaComando(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, p7=aTargetAltitude)
+    if self._rechazado(result, "despegar"):
+        self.state = "armed"
+        return False
 
     # Espero un mensaje que cumpla la condición que se evalua en _check, a la que le paso
     # como parametro la altura a alcanzar. El check solo mira que la altura actual sea la deseada
-    msg = self.message_handler.wait_for_message(
+    # Dejo de esperar si el dron se desarma, si alguien ordena aterrizar o si sale del modo guiado
+    msg = self._esperaEnVuelo(
         'GLOBAL_POSITION_INT',
-        condition = self._checkAltitudeReached,
-        params = aTargetAltitude
+        self._checkAltitudeReached,
+        aTargetAltitude,
+        seguir=lambda: self.state == 'takingOff' and (self.flightMode is None or self.flightMode.startswith('GUIDED'))
     )
+    if msg is None:
+        if self.state == 'takingOff':
+            self.state = 'flying' if self._armado else 'connected'
+        return False
     if self.verbose:
         logging.info("Dron en el aire")
 
@@ -39,13 +48,14 @@ def _takeOff(self, aTargetAltitude,callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 
 def takeOff(self, aTargetAltitude, blocking=True, callback=None, params = None):
     if self.state == 'armed':
         if blocking:
-            self._takeOff(aTargetAltitude)
+            return self._takeOff(aTargetAltitude)
         else:
             takeOffThread = threading.Thread(target=self._takeOff, args=[aTargetAltitude, callback, params])
             takeOffThread.start()

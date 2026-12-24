@@ -1,3 +1,4 @@
+import threading
 import logging
 
 
@@ -56,7 +57,25 @@ class Dron(object):
         self.rc_pitch = 1500
         self.rc_roll = 1500
 
-        self.parametros = None
+        self.parametros = {}
+
+        self._armado = False # lo que dice el autopiloto en cada heartbeat
+        self._ordenes = {}
+        self._envios = {} # threads de envío periódico de datos (telemetría, RC, sensor de distancia)
+        self._goThreadStop = None # se usa en dron_nav para detener el thread de navegación
+        self._goLock = threading.RLock()  # para que no se mezclen la navegación y su parada
+        self._brenchHandler = None # se usa en dron_geofence
+
+        # se usan en dron_inDoor
+        self.minAltLocal = None
+        self.maxAltLocal = None
+        self.inclusion = None
+        self.obstaculos = None
+        self.callback = None
+        self.checkingInDoorLimits = False
+
+        self.checkMinAlt = False # se usa en dron_bottomGeofence
+        self.checkingMinAltitude = False # se usa en dron_minAltitude
 
 
 
@@ -67,29 +86,34 @@ class Dron(object):
     # ese atributo hay que declararlo aqui y no en el fichero con los métodos nuevos.
     # Ese es el caso del atributo going, que lo tengo que declarar aqui y preferiría poder declararlo en el fichero dron_goto
 
-    from dronLink.modules.dron_connect import connect, _connect, disconnect, _handle_heartbeat, _record_telemetry_info, _record_local_telemetry_info, reboot, _record_battery_info
+    from dronLink.modules.dron_comandos import _nuevaOrden, _checkAck, _enviaComando, _rechazado, _puedeMoverse, _sigueGuiado
+    from dronLink.modules.dron_comandos import _esperaEnVuelo, _esperaDesarme, _iniciaEnvio, _detieneEnvio
+    from dronLink.modules.dron_comandos import _checkItems, _checkItem, _subeItems, _bajaItems
+    from dronLink.modules.dron_connect import connect, _connect, disconnect, _handle_heartbeat, _record_telemetry_info, _record_local_telemetry_info, reboot, _record_battery_info, _detieneTodo, _conexionPerdida
     from dronLink.modules.dron_arm import arm, _arm, setFlightMode
     from dronLink.modules.dron_takeOff import takeOff, _takeOff, _checkAltitudeReached
-    from dronLink.modules.dron_RTL_Land import  RTL, land, _goDown, _checkOnHearth
-    from dronLink.modules.dron_nav import _prepare_command, go, _startGo, _stopGo, _goingTread, changeNavSpeed
+    from dronLink.modules.dron_RTL_Land import  RTL, land, _goDown
+    Land = land # este es el nombre que aparece en la documentación y en los demostradores
+    from dronLink.modules.dron_nav import _prepare_command, go, _startGo, _stopGo, _goingThread, changeNavSpeed
     from dronLink.modules.dron_heading import changeHeading, _changeHeading, fixHeading, unfixHeading, _checkHeadingReached, rotate, _rotate
     from dronLink.modules.dron_goto import goto, _goto, _distanceToDestinationInMeters, _gotoLocal, gotoLocal, _checkLocalArrived, _checkGlobalArrived,_distancia_geografica
     from dronLink.modules.dron_parameters import getParams, _getParams, setParams, _setParams, _checkParameter, _normalizaParametros, _descargarTodosLosParametros
-    from dronLink.modules.dron_geofence import  setScenario, _setScenario, getScenario, _getScenario, _buildScenario
-    from dronLink.modules.dron_telemetry import send_telemetry_info, _send_telemetry_info, stop_sending_telemetry_info
+    from dronLink.modules.dron_parameters import _registraParametro, _buscaParametro, _pideParametro
+    from dronLink.modules.dron_geofence import  setScenario, _setScenario, getScenario, _getScenario, _buildScenario, _vigilaBrench
+    from dronLink.modules.dron_telemetry import send_telemetry_info, stop_sending_telemetry_info
 
-    from dronLink.modules.dron_local_telemetry import send_local_telemetry_info, _send_local_telemetry_info, stop_sending_local_telemetry_info
+    from dronLink.modules.dron_local_telemetry import send_local_telemetry_info, stop_sending_local_telemetry_info
     from dronLink.modules.dron_mission import executeMission, _executeMission, uploadMission, _uploadMission, _getMission, getMission, executeFlightPlan, _executeFlightPlan
     from dronLink.modules.dron_altitude import change_altitude, _change_altitude
     from dronLink.modules.dron_drop import drop
-    from dronLink.modules.dron_move import move_distance, _move_distance, _prepare_command_mov,setMoveSpeed, _checkSpeedZero
+    from dronLink.modules.dron_move import move_distance, _move_distance, _prepare_command_mov,setMoveSpeed, _checkSpeedZero, _checkMoving
     from dronLink.modules.dron_bottomGeofence  import startBottomGeofence, stopBottomGeofence,  _minAltChecking
-    from dronLink.modules.dron_RC import send_rc, _send_rc_info, _record_rc_info, send_rc_info, stop_sending_rc_info
+    from dronLink.modules.dron_RC import send_rc, _record_rc_info, send_rc_info, stop_sending_rc_info
     from dronLink.modules.message_handler import MessageHandler
     from dronLink.modules.dron_minAltitude import CheckMinAlt, _CheckMinAlt, StopCheckingMinAlt
     from dronLink.modules.dron_inDoor import  ActivaLimitesIndoor,_ActivaLimitesIndoor
-    from dronLink.modules.dron_inDoor import EstablecerLimites,DesactivaLimitesIndoor, ActivaLimitesIndoor,ConfiguraVueloExterior, SetHome
-    from dronLink.modules.dron_inDoor import _distancia_punto_a_segmento, _distancia_minima_punto_a_poligono
-    from dronLink.modules.dron_distanceSensor import _record_distance_info, _send_info, send_distance_sensor_info, stop_sending_distance_sensor_info, ConfigureDistanceSensor
+    from dronLink.modules.dron_inDoor import EstablecerLimites,DesactivaLimitesIndoor, ActivaLimitesIndoor, ConfiguraVueloIndoor, ConfiguraVueloExterior, SetHome
+    from dronLink.modules.dron_inDoor import _distancia_punto_a_segmento, _distancia_minima_punto_a_poligono, _punto_en_poligono
+    from dronLink.modules.dron_distanceSensor import _record_distance_info, send_distance_sensor_info, stop_sending_distance_sensor_info, ConfigureDistanceSensor
 
     from dronLink.modules.dron_prueba_altitud import prueba, distancia

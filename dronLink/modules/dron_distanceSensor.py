@@ -1,32 +1,16 @@
-import threading
-import time
+import logging
 from pymavlink import mavutil
 
 
 def _record_distance_info(self, msg):
     if msg:
-        print (msg)
         self.distance = msg.current_distance
         if hasattr(msg, "orientation"):
             self.orientation = msg.orientation
 
-def _send_info(self, process_distance_info, freq):
-    self.sendDistanceInfo = True
-    while self.sendDistanceInfo:
-        # preparo el paquete de datos de distancia
-        distance_info = {
-            'distance': self.distance,
-            'orientation': self.orientation,
-        }
-        # llamo al callback
-        if self.id == None:
-            process_distance_info (distance_info)
-        else:
-            process_distance_info  (self.id, distance_info)
-        time.sleep(1/freq)
-
 def send_distance_sensor_info (self, process_distance_info, freq = 4):
-
+    # me aseguro de que el handler queda registrado una sola vez
+    self.message_handler.unregister_handler('DISTANCE_SENSOR', self._record_distance_info)
     self.message_handler.register_handler('DISTANCE_SENSOR', self._record_distance_info)
     # Pido datos del sensor de distancia
     self.vehicle.mav.command_long_send(
@@ -37,11 +21,23 @@ def send_distance_sensor_info (self, process_distance_info, freq = 4):
         0, 0, 0, 0,  # Unused parameters
         0
     )
-    sensorDistanvceThread = threading.Thread(target=self._send_info, args=[process_distance_info,freq ])
-    sensorDistanvceThread.start()
+
+    def envia():
+        # preparo el paquete de datos de distancia
+        distance_info = {
+            'distance': self.distance,
+            'orientation': self.orientation,
+        }
+        # llamo al callback
+        if self.id == None:
+            process_distance_info (distance_info)
+        else:
+            process_distance_info  (self.id, distance_info)
+
+    self._iniciaEnvio('distancia', envia, freq)
 
 def stop_sending_distance_sensor_info (self):
-    self.sendDistanceInfo = False
+    self._detieneEnvio('distancia')
 
 def ConfigureDistanceSensor (self,sensor):
 
@@ -66,4 +62,8 @@ def ConfigureDistanceSensor (self,sensor):
             {'ID': "RNGFND2_ADDR", 'Value': 0},
         ]
         self.setParams(newParameters)
+    else:
+        logging.warning("Sensor de distancia desconocido: %s", str(sensor))
+        return False
     self.reboot()
+    return True

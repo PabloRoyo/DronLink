@@ -5,8 +5,10 @@ import threading
 
 
 def _change_altitude(self, altitude, callback=None, params = None):
+    orden = self._nuevaOrden('movimiento')
     # Change the altitude of the vehicle while flying
-    self.reaching_waypoint = True
+    # detenemos el modo navegación, porque si no el dron seguiría recibiendo sus órdenes
+    self._stopGo()
     self.vehicle.mav.send(
         mavutil.mavlink.MAVLink_set_position_target_global_int_message(1, self.vehicle.target_system,
                                                                        self.vehicle.target_component,
@@ -19,11 +21,8 @@ def _change_altitude(self, altitude, callback=None, params = None):
     if self.verbose:
         logging.info("Inicio cambio de altitud hasta %s", str(altitude))
 
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition=self._checkAltitudeReached,
-        params=altitude
-    )
+    if self._esperaEnVuelo('GLOBAL_POSITION_INT', self._checkAltitudeReached, altitude, orden=orden) is None:
+        return False
 
     if self.verbose:
         logging.info("Nueva altitud alcanzada")
@@ -38,6 +37,7 @@ def _change_altitude(self, altitude, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 
@@ -46,7 +46,7 @@ def change_altitude(self, altitude, blocking=True, callback=None, params = None)
     # solo puedo cambiar la altura si estoy volando
     if self.state == "flying":
         if blocking:
-            self._change_altitude(altitude)
+            return self._change_altitude(altitude)
         else:
             changeAltThread = threading.Thread(target=self._change_altitude, args=[altitude, callback, params])
             changeAltThread.start()

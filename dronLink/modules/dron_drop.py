@@ -15,7 +15,8 @@ def drop(self):
 
     time.sleep(1)
     self.vehicle.mav.command_long_send(
-            0, 0, mavutil.mavlink.MAV_CMD_DO_SET_SERVO, 0,
+            self.vehicle.target_system, self.vehicle.target_component,
+            mavutil.mavlink.MAV_CMD_DO_SET_SERVO, 0,
             11,  # servo output number
             1000,  # PWM value
             0, 0, 0, 0, 0)

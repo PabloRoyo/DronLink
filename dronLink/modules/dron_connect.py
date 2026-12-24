@@ -6,21 +6,24 @@ from dronLink.modules.message_handler import MessageHandler
 from pymavlink import mavutil
 import logging
 
-''' Esta función sirve exclusivamente para detectar cuándo el dron se desarma porque 
-ha pasado mucho tiempo desde que se armó sin despegar'''
+''' Cada heartbeat dice si los motores están armados y en qué modo de vuelo está el dron.
+Lo usamos para que el estado refleje siempre la realidad: el dron se desarma solo si pasa mucho tiempo
+en tierra, y puede estar ya armado o volando en el momento en que nos conectamos. '''
 
 
 def _handle_heartbeat(self, msg):
-    if msg.base_mode == 89 and self.state == 'armed':
-        self.state = 'connected'
+    if msg.autopilot == mavutil.mavlink.MAV_AUTOPILOT_INVALID:
+        # este heartbeat no es del autopiloto (puede ser de otra estación de tierra)
+        return
+    self._armado = bool(msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
 
+    if not self._armado and self.state in ('armed', 'flying', 'takingOff', 'returning', 'landing'):
+        self.state = 'connected'
         if self.verbose:
             logging.info("El dron se acaba de desarmar")
+    elif self._armado and self.state == 'connected':
+        self.state = 'flying' if self.alt > 0.5 else 'armed'
 
-    '''if msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED and self.state == 'connected':
-        print ("Vuelo a armar")
-        self.state = 'armed'
-        '''
     mode = mavutil.mode_string_v10(msg)
     if not 'Mode(0x000000' in str(mode):
         self.flightMode = mode
@@ -35,8 +38,6 @@ def _record_telemetry_info(self, msg):
         self.heading = float(msg['hdg'] / 100)
         if self.state == 'armed' and self.alt > 0.5:
             self.state = 'flying'
-        if self.state == 'flying' and self.alt < 0.5:
-            self.state = 'connected'
         vx = float(msg['vx'])
         vy = float(msg['vy'])
         self.groundSpeed = math.sqrt(vx * vx + vy * vy) / 100
@@ -54,39 +55,79 @@ def _record_battery_info(self, msg):
         self.current_battery = msg.current_battery / 100.0
         self.battery_remaining = msg.battery_remaining
 
-def _connect(self, connection_string, baud, callback=None, params=None):
-    self.vehicle = mavutil.mavlink_connection(connection_string, baud)
-    self.vehicle.mav.heartbeat_send(
-        mavutil.mavlink.MAV_TYPE_GCS,
-        mavutil.mavlink.MAV_AUTOPILOT_INVALID,
-        0,
-        0,
-        0
-    )
+def _corta(*args):
+    # Cuando el otro extremo cierra una conexión TCP, pymavlink se queda en un bucle que no avisa a nadie
+    # y que llena la consola de mensajes. Con esto conseguimos que la lectura falle y podamos enterarnos
+    raise ConnectionError("Conexión cerrada por el otro extremo")
 
-    self.vehicle.wait_heartbeat()
+def _detieneTodo(self):
+    # paramos el envío de datos de telemetría y los controles que estén en marcha
+    self.stop_sending_telemetry_info()
+    self.stop_sending_local_telemetry_info()
+    self.stop_sending_rc_info()
+    self.stop_sending_distance_sensor_info()
+    self.stopBottomGeofence()
+    self.StopCheckingMinAlt()
+    self.DesactivaLimitesIndoor()
+    self._stopGo()
+
+def _conexionPerdida(self):
+    self._armado = False
+    self.state = "disconnected"
+    self._detieneTodo()
+
+def _connect(self, connection_string, baud, callback=None, params=None, timeout=None):
+    try:
+        self.vehicle = mavutil.mavlink_connection(connection_string, baud)
+        for nombre in ('handle_eof', 'handle_disconnect'):
+            if hasattr(self.vehicle, nombre):
+                setattr(self.vehicle, nombre, _corta)
+        self.vehicle.mav.heartbeat_send(
+            mavutil.mavlink.MAV_TYPE_GCS,
+            mavutil.mavlink.MAV_AUTOPILOT_INVALID,
+            0,
+            0,
+            0
+        )
+        # espero el heartbeat del autopiloto, ignorando los de otras estaciones de tierra
+        limite = None if timeout is None else time.time() + timeout
+        heartbeat = None
+        while heartbeat is None:
+            msg = self.vehicle.wait_heartbeat(timeout=1)
+            if msg and msg.autopilot != mavutil.mavlink.MAV_AUTOPILOT_INVALID:
+                heartbeat = msg
+            elif limite and time.time() > limite:
+                raise TimeoutError("El dron no responde")
+
+        self.vehicle.target_system = heartbeat.get_srcSystem()
+
+        time.sleep(2)
+        # leo todos los parámetros
+        rawParams = self._descargarTodosLosParametros()
+        if self.verbose:
+            logging.info("Parámetros descargados")
+    except Exception as e:
+        logging.error("No se ha podido conectar con %s: %s", connection_string, e)
+        self.state = "disconnected"
+        return False
+
+    self.parametros = self._normalizaParametros(rawParams)
+    if self.verbose:
+        logging.info("Parámetros normalizados. Parámetros leidos: %s", len(rawParams))
+
     self.state = "connected"
-
-    time.sleep(2)
-    # leo todos los parámetros
-    params = self._descargarTodosLosParametros()
-    if self.verbose:
-        logging.info("Parámetros descargados")
-
-    self.parametros = self._normalizaParametros(params)
-    if self.verbose:
-        logging.info("Parámetros normalizados")
-
-    print("Parametros leidos: ", len(self.parametros))
+    self._handle_heartbeat(heartbeat)
 
     # pongo en marcha el gestor de mensaje
-    self.message_handler = MessageHandler(self.vehicle)
+    self.message_handler = MessageHandler(self.vehicle, self._conexionPerdida)
 
     # le indico los tres tipos de mensajes que quiero recibir de forma asíncrona, con los handlers correspondientes
     # a cada uno de esos tipos de mensajes
     self.message_handler.register_handler('HEARTBEAT', self._handle_heartbeat)
     self.message_handler.register_handler('GLOBAL_POSITION_INT', self._record_telemetry_info)
     self.message_handler.register_handler('LOCAL_POSITION_NED', self._record_local_telemetry_info)
+    # si alguien cambia un parámetro me entero y actualizo el valor que tengo guardado
+    self.message_handler.register_handler('PARAM_VALUE', self._registraParametro)
     # activo el envío de todos los streams porque necesito los datos de bateria
     self.vehicle.mav.request_data_stream_send(
         self.vehicle.target_system,
@@ -133,6 +174,7 @@ def _connect(self, connection_string, baud, callback=None, params=None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 def connect(self,
@@ -141,13 +183,20 @@ def connect(self,
             freq=4,
             blocking=True,
             callback=None,
-            params=None):
+            params=None,
+            id=None,
+            timeout=None):
+    # id es el identificador del dron. También puede indicarse al crear el objeto: Dron (id = 1)
+    # timeout es el tiempo máximo (en segundos) que se espera a que el dron responda. Por defecto no hay límite
     if self.state == 'disconnected':
+        if id is not None:
+            self.id = id
         self.frequency = freq
         if blocking:
-            self._connect(connection_string, baud)
+            return self._connect(connection_string, baud, timeout=timeout)
         else:
-            connectThread = threading.Thread(target=self._connect, args=[connection_string, baud, callback, params, ])
+            self.state = 'connecting'
+            connectThread = threading.Thread(target=self._connect, args=[connection_string, baud, callback, params, timeout])
             connectThread.start()
         return True
     else:
@@ -157,10 +206,8 @@ def connect(self,
 def disconnect(self):
     if self.state == 'connected':
         self.state = "disconnected"
+        self._detieneTodo()
         self.message_handler.stop()
-        # paramos el envío de datos de telemetría
-        self.stop_sending_telemetry_info()
-        self.stop_sending_local_telemetry_info()
         time.sleep(1)
         self.vehicle.close()
 

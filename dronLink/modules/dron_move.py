@@ -17,6 +17,9 @@ def _checkSpeedZero (self, msg):
         return False
 
 
+def _checkMoving (self, msg):
+    return not self._checkSpeedZero(msg)
+
 def _prepare_command_mov(self, step_x, step_y, step_z, bodyRef = False):
     if bodyRef:
          # si navego en relación aal cuerpo del dron (adelante, atrás, etc) no quiero que cambie el heading
@@ -67,7 +70,10 @@ def _prepare_command_mov(self, step_x, step_y, step_z, bodyRef = False):
 
     return msg
 
+MOVE_DIRECTIONS = ("Forward", "Back", "Left", "Right", "Up", "Down", "Stop", "North", "South", "West", "East")
+
 def _move_distance (self, direction, distance, callback=None, params = None):
+    orden = self._nuevaOrden('movimiento')
     self._stopGo()
     step = distance
     if direction == "Forward":
@@ -90,7 +96,6 @@ def _move_distance (self, direction, distance, callback=None, params = None):
     if direction == "South":
         self.cmd = self._prepare_command_mov(-step, 0, 0)
     if direction == "West":
-        print ('voy al west')
         self.cmd = self._prepare_command_mov(0, -step, 0)
     if direction == "East":
         self.cmd = self._prepare_command_mov(0, step, 0)
@@ -98,17 +103,24 @@ def _move_distance (self, direction, distance, callback=None, params = None):
         logging.info("Muevo en la dirección: %s", str(direction))
 
     self.vehicle.mav.send(self.cmd)
-    time.sleep (5)
-    # espero en este bucle hasta que se ha alcanzado el destino
-    # lo sabre porque la velocidad es cero
-    msg = self.message_handler.wait_for_message(
-        'GLOBAL_POSITION_INT',
-        condition=self._checkSpeedZero,
-    )
+    # espero a que el dron empiece a moverse (como mucho 3 segundos, porque el movimiento puede ser muy corto)
+    # y después a que se detenga, que es cuando ha alcanzado el destino
+    self.message_handler.wait_for_message('GLOBAL_POSITION_INT', condition=self._checkMoving, timeout=3)
+    # Tiene que estar parado un segundo seguido. Si al dar la orden el dron iba en sentido contrario, al invertir
+    # la marcha pasa por velocidad cero, y eso no quiere decir que haya llegado
+    parado = {'desde': None}
+    def detenido(msg):
+        if not self._checkSpeedZero(msg):
+            parado['desde'] = None
+            return False
+        if parado['desde'] is None:
+            parado['desde'] = time.time()
+        return time.time() - parado['desde'] >= 1
+    if self._esperaEnVuelo('GLOBAL_POSITION_INT', detenido, orden=orden) is None:
+        return False
     if self.verbose:
         logging.info("Destino alcanzado")
 
-    # meter aqui un bucle esperando hasta que haya llegado
     if callback != None:
         if self.id == None:
             if params == None:
@@ -120,13 +132,19 @@ def _move_distance (self, direction, distance, callback=None, params = None):
                 callback(self.id)
             else:
                 callback(self.id, params)
+    return True
 
 
 
 
 def move_distance(self, direction, distance, blocking=True, callback=None, params = None):
+    if direction not in MOVE_DIRECTIONS:
+        logging.warning("Dirección de movimiento desconocida: %s", str(direction))
+        return False
+    if not self._puedeMoverse("move_distance"):
+        return False
     if blocking:
-        self._move_distance(direction, distance)
+        return self._move_distance(direction, distance)
     else:
         moveThread = threading.Thread(target=self._move_distance, args=[direction, distance, callback, params,])
         moveThread.start()
@@ -136,9 +154,8 @@ def move_distance(self, direction, distance, blocking=True, callback=None, param
 
 
 def setMoveSpeed (self, speed):
-    print ('fijamos la velocidad ya ', speed)
     msg = self.vehicle.mav.command_long_encode(
-        0, 0,  # Sistema y componente (0 para sistema no tripulado)
+        self.vehicle.target_system, self.vehicle.target_component,
         mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,  # Comando para cambiar la velocidad de navegación
         0,  # Confirmando
         0,
