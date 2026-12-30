@@ -1,6 +1,5 @@
 import logging
 import math
-import threading
 import time
 from pymavlink import mavutil
 import pymavlink.dialects.v20.all as dialect
@@ -72,7 +71,7 @@ def _prepare_command_mov(self, step_x, step_y, step_z, bodyRef = False):
 
 MOVE_DIRECTIONS = ("Forward", "Back", "Left", "Right", "Up", "Down", "Stop", "North", "South", "West", "East")
 
-def _move_distance (self, direction, distance, callback=None, params = None):
+def _move_distance (self, direction, distance, callback=None, params = None, enviada=None):
     orden = self._nuevaOrden('movimiento')
     self._stopGo()
     step = distance
@@ -103,6 +102,8 @@ def _move_distance (self, direction, distance, callback=None, params = None):
         logging.info("Muevo en la dirección: %s", str(direction))
 
     self.vehicle.mav.send(self.cmd)
+    if enviada:
+        enviada()
     # espero a que el dron empiece a moverse (como mucho 3 segundos, porque el movimiento puede ser muy corto)
     # y después a que se detenga, que es cuando ha alcanzado el destino
     self.message_handler.wait_for_message('GLOBAL_POSITION_INT', condition=self._checkMoving, timeout=3)
@@ -146,8 +147,7 @@ def move_distance(self, direction, distance, blocking=True, callback=None, param
     if blocking:
         return self._move_distance(direction, distance)
     else:
-        moveThread = threading.Thread(target=self._move_distance, args=[direction, distance, callback, params,])
-        moveThread.start()
+        self._enSegundoPlano(self._move_distance, direction, distance, callback, params)
         return True
 
 

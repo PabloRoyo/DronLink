@@ -1,10 +1,9 @@
 import logging
 import time
 from pymavlink import mavutil
-import threading
 
 
-def _change_altitude(self, altitude, callback=None, params = None):
+def _change_altitude(self, altitude, callback=None, params = None, enviada=None):
     orden = self._nuevaOrden('movimiento')
     # Change the altitude of the vehicle while flying
     # detenemos el modo navegación, porque si no el dron seguiría recibiendo sus órdenes
@@ -17,6 +16,8 @@ def _change_altitude(self, altitude, callback=None, params = None):
                                                                        int(self.lon * 10 ** 7), altitude, 0, 0, 0, 0, 0,
                                                                        0, 0,
                                                                        0))
+    if enviada:
+        enviada()
     # espero hasta que el dron haya alcanzado la altura indicada
     if self.verbose:
         logging.info("Inicio cambio de altitud hasta %s", str(altitude))
@@ -48,8 +49,7 @@ def change_altitude(self, altitude, blocking=True, callback=None, params = None)
         if blocking:
             return self._change_altitude(altitude)
         else:
-            changeAltThread = threading.Thread(target=self._change_altitude, args=[altitude, callback, params])
-            changeAltThread.start()
+            self._enSegundoPlano(self._change_altitude, altitude, callback, params)
         return True
     else:
         return False

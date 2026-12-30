@@ -14,6 +14,7 @@ Los nombres y los parámetros de las funciones son los mismos, pero conviene sab
 | `land` y `RTL` acaban cuando se desarman los motores | Antes avisaban a menos de 1 metro del suelo. El callback llega unos segundos más tarde |
 | Si una operación no se completa, no se ejecuta su callback | Antes se podía avisar de una llegada que no se había producido |
 | Una orden de movimiento anula la espera de la anterior | Solo se avisa de la última |
+| Con `blocking=False`, las órdenes de movimiento, giro, `land` y `RTL` se envían antes de que la función retorne | Si se dan dos seguidas, manda siempre la última |
 | `connect` admite `id` y `timeout` | Son opcionales. Con `timeout`, retorna `False` si el dron no responde |
 | Si se corta la conexión, `state` pasa a `disconnected` | Antes el programa no se enteraba |
 
@@ -62,6 +63,7 @@ cualquier otro), esperar a que acabe una operación sin bloquearse para siempre,
 | En diagonal se navegaba un 41 % más rápido | Se reparte la velocidad entre los dos ejes | V06 |
 | Al cambiar de dirección deprisa podían quedar varios threads mandando órdenes distintas | Cada thread tiene su propia señal de parada | V07 |
 | El thread de navegación podía mandar la dirección antigua justo después de un `goto` y anularlo | La parada y el envío comparten un lock | V15 (1) |
+| Con `blocking=False` la orden salía de otro thread, que podía arrancar tarde: un `goto` seguido de `go` podía acabar en el `goto`. Lo mismo con giros, `land` y `RTL` | La función no retorna hasta que la orden ha salido | V17 (2) |
 | `move_distance` con una dirección mal escrita repetía el último movimiento | Se rechaza y retorna `False` | S02 |
 | `move_distance` esperaba siempre 5 segundos | Espera a que el dron se mueva (como mucho 3 s) y a que esté parado un segundo seguido | V08, V16 |
 | Cerca del norte la orientación no se alcanzaba nunca: 359° y 1° parecían estar a 358° | La diferencia se calcula en círculo | V03, V04 |
@@ -70,6 +72,8 @@ cualquier otro), esperar a que acabe una operación sin bloquearse para siempre,
 
 (1) Este error se reprodujo en la librería de C#, que tenía el mismo diseño. En Python no se ha llegado a reproducir: la
 corrección es preventiva.
+
+(2) Es muy poco frecuente. La prueba lo provoca retrasando el arranque del thread.
 
 ### `modules/dron_parameters.py`
 | Problema | Cambio | Prueba |
@@ -123,7 +127,7 @@ El mismo juego de pruebas, con el autopiloto simulado:
 
 | | Versión anterior | Versión corregida |
 |---|---|---|
-| Pruebas correctas | 12 de 66 | 67 de 67 |
+| Pruebas correctas | 12 de 66 | 68 de 68 |
 | Pruebas que se quedan bloqueadas sin acabar nunca | Al menos 11 | 0 |
 
 No todos los fallos de la versión anterior son errores de vuelo: algunos se deben a que las funciones no retornaban un resultado

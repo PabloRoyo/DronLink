@@ -1,14 +1,13 @@
 import logging
-import threading
 import time
 from pymavlink import mavutil
 
-def _goDown(self, mode, callback=None, params = None):
+def _goDown(self, mode, callback=None, params = None, enviada=None):
     # detemenos el modo navegación
     self._stopGo()
 
     estado = self.state
-    if not self.setFlightMode(mode):
+    if not self.setFlightMode(mode, enviada):
         # el dron no ha aceptado la orden, así que sigue volando
         if self.state == estado:
             self.state = 'flying'
@@ -43,8 +42,7 @@ def RTL (self, blocking=True, callback=None, params = None):
         if blocking:
             return self._goDown('RTL')
         else:
-            goingDownThread = threading.Thread(target=self._goDown, args=['RTL', callback, params])
-            goingDownThread.start()
+            self._enSegundoPlano(self._goDown, 'RTL', callback, params)
         return True
     else:
         return False
@@ -58,8 +56,7 @@ def land (self, blocking=True, callback=None, params = None):
         if blocking:
             return self._goDown('LAND')
         else:
-            goingDownThread = threading.Thread(target=self._goDown, args=['LAND', callback, params])
-            goingDownThread.start()
+            self._enSegundoPlano(self._goDown, 'LAND', callback, params)
         return True
     else:
         return False

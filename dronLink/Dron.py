@@ -87,7 +87,7 @@ class Dron(object):
     # Ese es el caso del atributo going, que lo tengo que declarar aqui y preferiría poder declararlo en el fichero dron_goto
 
     from dronLink.modules.dron_comandos import _nuevaOrden, _checkAck, _enviaComando, _rechazado, _puedeMoverse, _sigueGuiado
-    from dronLink.modules.dron_comandos import _esperaEnVuelo, _esperaDesarme, _iniciaEnvio, _detieneEnvio
+    from dronLink.modules.dron_comandos import _enSegundoPlano, _esperaEnVuelo, _esperaDesarme, _iniciaEnvio, _detieneEnvio
     from dronLink.modules.dron_comandos import _checkItems, _checkItem, _subeItems, _bajaItems
     from dronLink.modules.dron_connect import connect, _connect, disconnect, _handle_heartbeat, _record_telemetry_info, _record_local_telemetry_info, reboot, _record_battery_info, _detieneTodo, _conexionPerdida
     from dronLink.modules.dron_arm import arm, _arm, setFlightMode

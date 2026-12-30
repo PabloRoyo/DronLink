@@ -612,6 +612,45 @@ def mover_en_contra(ctx):
         ctx.casi(ctx.distancia(x, y), 0, 0.6, 'metros recorridos después de acabar')
 
 
+@caso('V17', 'Vuelo', 'Dos órdenes seguidas sin esperar', SOLO_SIMULADO, vuela=True,
+      internas=('_enSegundoPlano', 'goto', 'gotoLocal', 'move_distance', 'change_altitude',
+                'changeHeading', 'rotate', 'go', 'RTL', 'land'))
+def ordenes_seguidas(ctx):
+    '''Manda siempre la última orden, aunque la primera no sea bloqueante y el ordenador vaya lento.'''
+    dron, auto = ctx.nueva_pareja()
+    dron.arm()
+    dron.takeOff(5)
+
+    def con_retraso(nombre):
+        # imita un ordenador muy ocupado, en el que el thread de la primera orden tarda en arrancar
+        original = getattr(dron, nombre)
+
+        def lenta(*args, **kwargs):
+            time.sleep(0.3)
+            return original(*args, **kwargs)
+        setattr(dron, nombre, lenta)
+
+    for nombre in ('_goto', '_gotoLocal', '_move_distance', '_change_altitude', '_changeHeading', '_rotate', '_goDown'):
+        con_retraso(nombre)
+    for nombre, args in (('goto', (41.28, 1.99, 5)), ('gotoLocal', (30, 30, 5)),
+                         ('move_distance', ('South', 30)), ('change_altitude', (8,))):
+        getattr(dron, nombre)(*args, blocking=False)
+        dron.go('North')
+        time.sleep(0.6)
+        ultima = [m for _, m in list(auto.recibidos) if m.get_type().startswith('SET_POSITION_TARGET')][-1]
+        ctx.comprueba(ultima.vx > 0, '%s y go: manda go' % nombre)
+    for nombre in ('changeHeading', 'rotate'):
+        getattr(dron, nombre)(90, blocking=False)
+        dron.go('North')
+        time.sleep(0.6)
+        ctx.comprueba(dron.going, '%s y go: el dron sigue navegando' % nombre)
+    dron.RTL(blocking=False)
+    dron.land(blocking=False)
+    time.sleep(0.8)
+    modos = [m.param2 for _, m in list(auto.recibidos) if m.get_type() == 'COMMAND_LONG' and m.command == 176]
+    ctx.comprueba(modos[-1] == 9, 'RTL y land: manda land (modo %d)' % modos[-1])
+
+
 # ====================================================================================== SEGURIDAD
 @caso('S01', 'Seguridad', 'Órdenes de movimiento con el dron en tierra',
       internas=('_puedeMoverse',))

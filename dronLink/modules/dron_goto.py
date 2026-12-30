@@ -1,6 +1,5 @@
 import logging
 import math
-import threading
 import time
 from pymavlink import mavutil
 
@@ -51,7 +50,7 @@ def _checkGlobalArrived (self, msg, destino):
     return distancia < 0.5
 
 
-def _goto (self, lat, lon, alt, callback=None, params = None):
+def _goto (self, lat, lon, alt, callback=None, params = None, enviada=None):
     orden = self._nuevaOrden('movimiento')
     # detenemos el modo navegación
     self._stopGo()
@@ -62,6 +61,8 @@ def _goto (self, lat, lon, alt, callback=None, params = None):
                                                                        int(0b110111111000), round(lat * 10 ** 7),
                                                                        round(lon * 10 ** 7), alt, 0, 0, 0, 0, 0, 0, 0,
                                                                        0))
+    if enviada:
+        enviada()
     if self.verbose:
         logging.info("Inicio go to global")
     if self._esperaEnVuelo('GLOBAL_POSITION_INT', self._checkGlobalArrived, (lat, lon, alt), orden=orden) is None:
@@ -89,8 +90,7 @@ def goto(self, lat, lon, alt, blocking=True, callback=None, params = None):
     if blocking:
         return self._goto(lat, lon, alt)
     else:
-        gotoThread = threading.Thread(target=self._goto, args=[lat, lon, alt, callback, params])
-        gotoThread.start()
+        self._enSegundoPlano(self._goto, lat, lon, alt, callback, params)
         return True
 
 
@@ -102,7 +102,7 @@ def _checkLocalArrived (self, msg, destination):
     return distance < 0.5
 
 
-def _gotoLocal (self, x, y, z,  callback=None, params = None):
+def _gotoLocal (self, x, y, z,  callback=None, params = None, enviada=None):
     orden = self._nuevaOrden('movimiento')
     # detenemos el modo navegación
     self._stopGo()
@@ -113,6 +113,8 @@ def _gotoLocal (self, x, y, z,  callback=None, params = None):
         int(0b0000111111111000),
         float(x),float(y), float(-z),
         0, 0, 0, 0, 0, 0, 0,0)
+    if enviada:
+        enviada()
     if self.verbose:
         logging.info("Inicio go to local")
     if self._esperaEnVuelo('LOCAL_POSITION_NED', self._checkLocalArrived, (x, y, z), orden=orden) is None:
@@ -139,6 +141,5 @@ def gotoLocal(self, x,y,z, blocking=True, callback=None, params = None):
     if blocking:
         return self._gotoLocal(x,y,z)
     else:
-        gotoThread = threading.Thread(target=self._gotoLocal, args=[x,y,z, callback, params])
-        gotoThread.start()
+        self._enSegundoPlano(self._gotoLocal, x, y, z, callback, params)
         return True

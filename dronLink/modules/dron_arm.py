@@ -4,14 +4,15 @@ import time
 
 from pymavlink import mavutil
 
-def setFlightMode (self,mode):
+def setFlightMode (self,mode, enviada=None):
     # Retorna True si el dron ha cambiado al modo indicado
     modes = self.vehicle.mode_mapping()
     if not modes or mode not in modes:
         logging.warning("Modo de vuelo desconocido: %s", str(mode))
         return False
     result = self._enviaComando(
-        mavutil.mavlink.MAV_CMD_DO_SET_MODE, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, modes[mode])
+        mavutil.mavlink.MAV_CMD_DO_SET_MODE, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, modes[mode],
+        enviada=enviada)
     if result is None or result == mavutil.mavlink.MAV_RESULT_UNSUPPORTED:
         # Puede ser un firmware antiguo. Lo intento con el mensaje SET_MODE, que en las versiones
         # recientes no tiene confirmación. Por eso espero a que un heartbeat indique el nuevo modo

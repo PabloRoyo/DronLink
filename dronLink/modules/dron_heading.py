@@ -1,5 +1,4 @@
 import logging
-import threading
 from pymavlink import mavutil
 import pymavlink.dialects.v20.all as dialect
 
@@ -29,7 +28,7 @@ def unfixHeading (self):
         logging.info("Libero el heading")
 
 
-def _changeHeading (self, absoluteDegrees, callback=None, params = None):
+def _changeHeading (self, absoluteDegrees, callback=None, params = None, enviada=None):
     orden = self._nuevaOrden('giro')
     # para cambiar el heading en necesario detener el modo navegación
     self._stopGo()
@@ -43,6 +42,8 @@ def _changeHeading (self, absoluteDegrees, callback=None, params = None):
         1, # param 3, direction -1 ccw, 1 cw
         0, # param 4, relative offset 1, absolute angle 0
         0, 0, 0, 0) # not used
+    if enviada:
+        enviada()
     if self.verbose:
         logging.info("Inicio cambio de heading a: %s", str(absoluteDegrees))
     # espero hasta que haya alcanzado la orientación indicada
@@ -63,7 +64,7 @@ def _changeHeading (self, absoluteDegrees, callback=None, params = None):
                 callback(self.id, params)
     return True
 
-def _rotate (self, offset,direction = 'cw', callback=None, params = None):
+def _rotate (self, offset,direction = 'cw', callback=None, params = None, enviada=None):
     orden = self._nuevaOrden('giro')
     # para cambiar el heading en necesario detener el modo navegación
     self._stopGo()
@@ -83,6 +84,8 @@ def _rotate (self, offset,direction = 'cw', callback=None, params = None):
         dir, # param 3, direction -1 ccw, 1 cw
         1, # param 4, relative offset 1, absolute angle 0
         0, 0, 0, 0) # not used
+    if enviada:
+        enviada()
     if self.verbose:
         logging.info("Inicio rotación de %s grados", str(offset))
     # espero hasta que haya alcanzado la orientación indicada
@@ -110,8 +113,7 @@ def changeHeading (self, absoluteDegrees,blocking=True, callback=None, params = 
         if blocking:
             return self._changeHeading(absoluteDegrees)
         else:
-            changeHeadingThread = threading.Thread(target=self._changeHeading, args=[absoluteDegrees, callback, params])
-            changeHeadingThread.start()
+            self._enSegundoPlano(self._changeHeading, absoluteDegrees, callback, params)
         return True
     else:
         return False
@@ -121,8 +123,7 @@ def rotate (self,offset, direction = 'cw', blocking=True, callback=None, params 
         if blocking:
             return self._rotate(offset, direction)
         else:
-            changeHeadingThread = threading.Thread(target=self._rotate, args=[offset,direction, callback, params])
-            changeHeadingThread.start()
+            self._enSegundoPlano(self._rotate, offset, direction, callback, params)
         return True
     else:
         return False

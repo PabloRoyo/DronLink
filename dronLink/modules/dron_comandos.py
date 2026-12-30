@@ -13,15 +13,18 @@ def _checkAck(self, msg, command):
     return msg.command == command
 
 
-def _enviaComando(self, command, p1=0, p2=0, p3=0, p4=0, p5=0, p6=0, p7=0, timeout=3):
+def _enviaComando(self, command, p1=0, p2=0, p3=0, p4=0, p5=0, p6=0, p7=0, timeout=3, enviada=None):
     # Envía un COMMAND_LONG y espera la confirmación de ESE comando (no la de cualquier otro).
     # Primero registro la espera y luego envío, para no perder la respuesta si llega muy rápido.
     # Retorna el resultado (0 = aceptado) o None si no ha llegado la confirmación
+    # enviada es la función que hay que ejecutar cuando ya ha salido el mensaje (ver _enSegundoPlano)
     waiting = self.message_handler.wait_for_message(
         'COMMAND_ACK', condition=self._checkAck, params=command, wait=False)
     self.vehicle.mav.command_long_send(
         self.vehicle.target_system, self.vehicle.target_component,
         command, 0, p1, p2, p3, p4, p5, p6, p7)
+    if enviada:
+        enviada()
     msg = self.message_handler.wait_now(waiting, timeout=timeout)
     if msg is None:
         return None
@@ -54,6 +57,22 @@ def _nuevaOrden(self, tipo):
     # a completarse puede saber que ha quedado anulada por otra posterior
     self._ordenes[tipo] = self._ordenes.get(tipo, 0) + 1
     return tipo, self._ordenes[tipo]
+
+
+def _enSegundoPlano(self, operacion, *args):
+    # Ejecuta una operación no bloqueante en un thread, pero no retorna hasta que la orden ha salido hacia el autopiloto.
+    # La operación lo indica ejecutando la función enviada. Si no se hace así, el thread puede arrancar tarde y enviar su
+    # orden después de otra que el cliente haya dado a continuación, que quedaría anulada
+    enviada = threading.Event()
+
+    def trabajo():
+        try:
+            operacion(*args, enviada=enviada.set)
+        finally:
+            enviada.set()   # si falla antes de enviar la orden no hay nada que esperar
+
+    threading.Thread(target=trabajo).start()
+    enviada.wait(2)
 
 
 def _esperaEnVuelo(self, msg_type, condition, params=None, seguir=None, orden=None):
